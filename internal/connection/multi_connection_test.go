@@ -15,6 +15,7 @@ import (
 	"github.com/hicancan/local-runtime-mcp/internal/audit"
 	"github.com/hicancan/local-runtime-mcp/internal/config"
 	"github.com/hicancan/local-runtime-mcp/internal/runtimehost"
+	"github.com/hicancan/local-runtime-mcp/internal/transport"
 )
 
 func TestExplicitLocalTransportSelection(t *testing.T) {
@@ -174,6 +175,38 @@ func TestBindingDemandControlsIngress(t *testing.T) {
 		t.Fatal("started a replacement before the previous provider exited")
 	}
 	release <- struct{}{}
+	openAI := await("openai", "active", true, 1)
+	if err := manager.SetPermit("cloudflare", false); err != nil {
+		t.Fatal(err)
+	}
+	cfIdentity := transport.RemoteIdentity{Kind: "bearer", Channel: "cloudflare", Subject: strings.Repeat("y", 32)}
+	if _, ok := manager.authorizeRemote(cfIdentity); ok {
+		t.Fatal("withdrawing a permit admitted a new request before shutdown")
+	}
+	if w := await("cloudflare", "stopped", true, 1); w.Permitted {
+		t.Fatal("Cloudflare permit still shown after withdrawal")
+	}
+	await("http", "stopped", true, 0)
+	if w := await("openai", "active", true, 1); !w.StartedAt.Equal(*openAI.StartedAt) {
+		t.Fatal("withdrawing Cloudflare disturbed OpenAI")
+	}
+	if err := manager.SetPermit("cloudflare", true); err != nil {
+		t.Fatal(err)
+	}
+	cf = await("cloudflare", "active", true, 1)
+	if _, ok := manager.authorizeRemote(cfIdentity); !ok {
+		t.Fatal("restoring Cloudflare permit did not preserve caller bindings")
+	}
+	if err := manager.SetPermit("openai", false); err != nil {
+		t.Fatal(err)
+	}
+	await("openai", "stopped", true, 1)
+	if w := await("cloudflare", "active", true, 1); !w.StartedAt.Equal(*cf.StartedAt) {
+		t.Fatal("withdrawing OpenAI disturbed Cloudflare")
+	}
+	if err := manager.SetPermit("openai", true); err != nil {
+		t.Fatal(err)
+	}
 	await("openai", "active", true, 1)
 	openAIFail <- errors.New("fixture upstream disconnect")
 	if w := await("openai", "error", true, 1); !strings.Contains(w.LastError, "fixture upstream disconnect") {

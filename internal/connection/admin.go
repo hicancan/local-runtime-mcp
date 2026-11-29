@@ -87,8 +87,14 @@ func newStudio(
 				AuditStats:     st.Audit,
 			}
 		},
-		AccessSnapshot:        host.AccessSnapshot,
-		SetAccess:             host.SetAccess,
+		AccessSnapshot: host.AccessSnapshot,
+		SetAccess:      host.SetAccess,
+		SetTunnelPermit: func(name string, enabled bool) (runtimehost.AccessSnapshot, error) {
+			if err := ingress.SetPermit(name, enabled); err != nil {
+				return runtimehost.AccessSnapshot{}, err
+			}
+			return host.AccessSnapshot(), nil
+		},
 		AddRemoteCaller:       host.AddRemoteCaller,
 		AddRemoteBinding:      host.AddRemoteBinding,
 		RemoveRemoteAccess:    host.RemoveRemoteAccess,

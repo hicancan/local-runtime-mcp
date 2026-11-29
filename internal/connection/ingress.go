@@ -60,7 +60,7 @@ func newIngressManager(ctx context.Context, cfg *config.Config, host *runtimehos
 	if log == nil {
 		log = io.Discard
 	}
-	return &IngressManager{
+	manager := &IngressManager{
 		ctx:            ctx,
 		cancel:         cancel,
 		cfg:            cfg,
@@ -76,17 +76,18 @@ func newIngressManager(ctx context.Context, cfg *config.Config, host *runtimehos
 			"cloudflare": {status: runtimehost.TunnelStatus{Name: "cloudflare", State: "stopped"}},
 			"http":       {status: runtimehost.TunnelStatus{Name: "http", State: "stopped"}},
 		},
-		runOpenAI: func(ctx context.Context, c *config.Config, h *runtimehost.Host, started func()) error {
-			return openaitunnel.Run(ctx, h.RemoteServer("openai"), openaitunnel.Config{
-				TunnelID: c.OpenAI.TunnelID, APIKey: c.OpenAI.APIKey, Authorize: h.AuthorizeRemote, OnStarted: started,
-			})
-		},
 		runCloudflare: func(ctx context.Context, c *config.Config, out io.Writer, started func()) error {
 			return cloudflaretunnel.Run(ctx, cloudflaretunnel.Config{
 				Binary: c.Cloudflare.Binary, Token: c.Cloudflare.TunnelToken, Stdout: out, Stderr: out, OnStarted: started,
 			})
 		},
 	}
+	manager.runOpenAI = func(ctx context.Context, c *config.Config, h *runtimehost.Host, started func()) error {
+		return openaitunnel.Run(ctx, h.RemoteServer("openai"), openaitunnel.Config{
+			TunnelID: c.OpenAI.TunnelID, APIKey: c.OpenAI.APIKey, Authorize: manager.authorizeRemote, OnStarted: started,
+		})
+	}
+	return manager
 }
 
 func (m *IngressManager) AttachedClients() int {
@@ -140,6 +141,18 @@ func (m *IngressManager) Status() []runtimehost.TunnelStatus {
 // Permit adds launch permissions for this running daemon. Grants remain intact
 // while providers are blocked, and a later grant change cannot add a permit.
 func (m *IngressManager) Permit(names []string) error {
+	return m.setPermits(names, true)
+}
+
+// SetPermit is the owner Studio's daemon-lifetime toggle for one transport.
+func (m *IngressManager) SetPermit(name string, enabled bool) error {
+	if enabled && !m.isConfigured(name) {
+		return fmt.Errorf("remote transport %q is not configured", name)
+	}
+	return m.setPermits([]string{name}, enabled)
+}
+
+func (m *IngressManager) setPermits(names []string, enabled bool) error {
 	if len(names) == 0 || len(names) > len(wireOrder) {
 		return errors.New("provide one to three remote transport names")
 	}
@@ -154,23 +167,40 @@ func (m *IngressManager) Permit(names []string) error {
 			return fmt.Errorf("unknown remote transport %q", name)
 		}
 	}
-	var added []string
+	var changed []string
 	for _, name := range names {
 		wire := m.wires[name]
-		if !wire.permitted {
-			wire.permitted = true
-			added = append(added, name)
+		if wire.permitted != enabled {
+			wire.permitted = enabled
+			changed = append(changed, name)
 		}
 	}
 	m.mu.Unlock()
-	if len(added) != 0 {
-		m.host.Audit().RecordSystem("system", "Permitted remote transports for this daemon", map[string]any{"transports": added})
+	if len(changed) != 0 {
+		summary := "Permitted remote transports for this daemon"
+		if !enabled {
+			summary = "Withdrawn remote transport permission for this daemon"
+		}
+		m.host.Audit().RecordSystem("system", summary, map[string]any{"transports": changed, "permitted": enabled})
 		select {
 		case m.permitsChanged <- struct{}{}:
 		default:
 		}
 	}
 	return nil
+}
+
+// Reject new requests as soon as the owner withdraws permission, including
+// requests arriving during the provider's asynchronous shutdown.
+func (m *IngressManager) authorizeRemote(identity transport.RemoteIdentity) (transport.RemoteAuthorization, bool) {
+	m.mu.Lock()
+	wire := m.wires[identity.Channel]
+	permitted := wire != nil && wire.permitted && m.ctx.Err() == nil
+	m.mu.Unlock()
+	if !permitted {
+		return transport.RemoteAuthorization{}, false
+	}
+	return m.host.AuthorizeRemote(identity)
 }
 
 func (m *IngressManager) Start() {
@@ -290,7 +320,7 @@ func (m *IngressManager) startLocked(name string) error {
 		if err != nil {
 			return err
 		}
-		cfg.Authorize = m.host.AuthorizeRemote
+		cfg.Authorize = m.authorizeRemote
 		httpServer, err := transport.NewHTTP(m.host.RemoteServer("http"), cfg)
 		if err != nil {
 			return err
