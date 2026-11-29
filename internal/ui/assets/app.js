@@ -1,108 +1,271 @@
 (() => {
   const I18N = {
     zh: {
-      navAll: '实时全景',
-      navProposals: '提案审批',
-      navWires: '网线与授权',
-      searchPlaceholder: '搜索命令、网页、笔记或 Agent…',
+      navWorkflows: '工作流',
+      navAccess: '外部接入',
+      navSettings: '基础设置',
+      agentsHeading: 'Agents',
+      searchPlaceholder: '搜索命令、网页、脚本或 Agent…',
       refresh: '刷新',
       exportJSONL: '导出 JSONL',
       kickSession: '断开会话',
+      renameSession: '重命名',
+      deleteSession: '删除会话',
+      cleanFinished: '清理已完成',
       stopDesktop: '紧急收回键鼠',
-      grpCloud: '云端接入',
-      grpLocal: '本机客户端',
-      grpWeb: '网页与系统',
-      emptyTimelineTitle: '等待 Agent 接入活动流',
-      emptyTimelineSub: '任何本地或云端 Agent 调用 run / session 后，时间线会在这里毫秒级实时出现。',
+      emptyTimelineTitle: '暂无活动记录',
+      emptyTimelineSub: '该 Agent 执行 run / session 后，步骤会在这里实时出现。',
       emptySearchTitle: '没有匹配记录',
       emptySearchSub: '换一个关键词试试（支持中英文全文检索）。',
-      emptyProposalsTitle: '暂无待审批网页能力提案',
-      emptyProposalsSub: '当 Agent 通过 capability_propose 提炼出新的站点能力时，会在这里等待你审查批准。',
       ranOps: (n) => `运行了 ${n} 项操作`,
       argsLabel: '参数 (已脱敏)',
       resultLabel: '结果',
       errorLabel: '错误',
-      approve: '批准上线',
-      reject: '拒绝',
       readOnly: '只读',
-      mutating: '可写入',
-      remoteReadOnly: '仅允许只读工具',
-      wireAttach: '接入',
-      wireDetach: '断开',
-      noTTL: '无自动断开',
-      tokensTitle: '云端多 Agent 独立 Token (9316)',
-      tokensEmpty: '尚未配置 grants.remote.tokens；运行 lrmcp setup remote-token --id astra-1 创建。',
-      browsersTitle: '已连接浏览器实例',
-      browsersEmpty: '暂无在线浏览器扩展。',
-      webGrantsTitle: '已授权站点',
-      webGrantsEmpty: '暂无站点授权，可在浏览器右上角 L 图标面板随时开启。',
-      kickConfirm: '确认断开该会话并标记为已关闭？',
-      deleteAgentTitle: '删除此 Agent 全部记录',
-      deleteSessionTitle: '删除此会话记录',
-      deleteAgentConfirm: (id, n) => `确认永久删除「${id}」下的全部 ${n} 个会话及记录？`,
-      deleteSessionConfirm: (title) => `确认永久删除会话「${title}」及其全部记录？`,
-      toastDeleted: (s, e) => `已清理 ${s} 个会话 · ${e} 条记录`,
-      toastApproved: '已批准上线',
-      toastRejected: '已拒绝提案',
-      toastDesktopStopped: '已紧急收回键鼠控制权',
-      toastKicked: '会话已断开',
+      mutating: '可写',
       searchTitle: (q) => `全文检索：“${q}”`,
       justNow: '刚刚',
       showMore: (n) => `展开其余 ${n} 个会话`,
       showLess: '收起',
       untitledTask: (id) => `会话 ${id}`,
+      deleteAgentTitle: '删除此 Agent 全部记录',
+      deleteSessionTitle: '删除此会话记录',
+      deleteAgentConfirm: (id, n) => `确认永久删除「${id}」下的全部 ${n} 个会话及记录？`,
+      deleteSessionConfirm: (title) => `确认永久删除会话「${title}」及其全部记录？`,
+      cleanFinishedConfirm: (id) => `确认清理「${id}」下所有已结束/空闲的会话？`,
+      kickConfirm: '确认断开该会话并标记为已关闭？',
+      renamePrompt: '输入新的会话名称：',
+      toastDeleted: (s, e) => `已清理 ${s} 个会话 · ${e} 条记录`,
+      toastDesktopStopped: '已紧急收回键鼠控制权',
+      toastKicked: '会话已断开',
+      toastSaved: '已保存并热生效',
+      toastOpened: '已打开本地位置',
+      toastCopied: '路径已复制',
+      openDir: '打开目录',
+      revealFile: '定位文件',
+      openScript: '打开脚本',
+      openDef: '打开配置',
+      copyPath: '复制路径',
+      // Workflows
+      newWorkflow: '+ 新建工作流',
+      importGit: '从 Git 导入',
+      cloudSync: '云同步',
+      wfEmptyTitle: '尚未沉淀工作流',
+      wfEmptySub: '在 run 中使用 workflows.save(...)、点击右上角「从 Git 导入」拉取仓库，或直接新建可复用工作流。',
+      importTitle: '从外部 Git 仓库导入工作流',
+      importHint: '从仓库根目录或 workflows/ 导入。导入结果提交到本地工作流库。同名内容冲突时保留本地文件。',
+      importUrlPlaceholder: 'Git 仓库地址，如 https://github.com/user/local-runtime-workflows.git',
+      importRefPlaceholder: '分支或标签（可选，默认主分支）',
+      importNamesPlaceholder: '工作流名称，逗号分隔（留空导入全部）',
+      importNow: '立即导入',
+      importing: '导入中…',
+      toastImported: (n, skipped) => `已导入 ${n} 个工作流${skipped ? `，${skipped} 个内容相同` : ''}`,
+      syncTitle: '个人工作流仓库云同步',
+      syncHint: '可将本机 workflows 目录绑定到你的私有 Git 仓库（如 local-runtime-workflows），在多台设备间拉取与推送。',
+      syncUrlPlaceholder: '远端仓库地址，如 https://github.com/hicancan/local-runtime-workflows.git',
+      syncBind: '绑定远端',
+      syncPull: '拉取 Pull',
+      syncPush: '推送 Push',
+      syncWorking: '同步中…',
+      toastSynced: '远端同步已完成',
+      tabCode: '代码与定义',
+      tabGit: 'Git 历史',
+      wfScriptLabel: '脚本实现 (.js)',
+      wfDefLabel: '元信息与权限声明 (.json)',
+      commitMsgPlaceholder: '可选：填写本次提交说明（留空自动生成）',
+      saveAndCommit: '保存并提交',
+      deleteWorkflow: '删除工作流',
+      deleteWorkflowConfirm: (name) => `确认删除工作流「${name}」？（删除记录会保存在 Git 历史中）`,
+      wfDirtyBanner: '检测到本地文件有未提交的外部修改',
+      commitSnapshot: '提交快照',
+      rollbackBtn: '回滚到此版本',
+      rollbackConfirm: (name, hash) => `确认将「${name}」回滚到提交 ${hash}？`,
+      noCommits: '暂无 Git 提交记录',
+      activeCallers: (n) => `${n} 个调用方已启用`,
+      accessEmpty: '还没有外部调用方。',
+      disconnectAll: '停用全部调用方',
+      disconnectAllConfirm: '停用所有外部调用方并保留各自的授权配置？',
+      addSitePlaceholder: '输入域名，如 studev.cn 或 hicancan.top',
+      addSiteBtn: '添加网站',
+      addCaller: '添加调用方',
+      callerID: '调用方 ID',
+      callerLabel: '显示名称',
+      bindingsTitle: '接入方式',
+      addBinding: '添加接入',
+      moveBinding: '转移接入',
+      revokeBinding: '撤销接入',
+      revokeBindingConfirm: (name) => `撤销「${name}」的接入？`,
+      bindingKind: '认证方式',
+      bindingName: '接入名称（可选）',
+      oauthClientID: '已注册的 OAuth 客户端 ID',
+      bearer: '独立令牌',
+      oauth: 'OAuth',
+      openaiBinding: 'OpenAI 入口',
+      channel: '接入通道',
+      save: '保存',
+      cancel: '取消',
+      copyToken: '复制令牌',
+      tokenCopied: '令牌已复制',
+      tokenIssued: '接入令牌已签发',
+      tokenHint: '令牌仅在此处显示一次，请直接保存到你的密钥源。',
+      tunnelHeading: '隧道',
+      tunnelUnconfigured: '待配置',
+      cloudflareConfig: '公网域名与 Cloudflare 建链令牌由本机配置提供。',
+      openaiConfig: 'Tunnel ID 与 OpenAI 建链 API Key 由本机配置提供。',
+      httpConfig: '远程 HTTP 监听地址由本机配置提供。',
+      tunnelConfigKey: '配置项',
+      tunActive: '运行中',
+      tunStopped: '已停止',
+      tunError: '故障',
+      accessActive: '已启用',
+      accessStopped: '已停用',
+      accessExpired: '已过期',
+      removeEntryConfirm: (name) => `确认移除外部授权「${name}」？`,
+      modeWorkflows: '仅指定工作流',
+      modeReadOnly: '只读运行',
+      modeFull: '完整运行',
+      ttlForever: '永久',
+      ttl30m: '30 分钟',
+      ttl2h: '2 小时',
+      ttl24h: '24 小时',
+      ttlRemain: (m) => `剩余 ${m}m`,
+      noWorkflowsPicked: '尚未授权任何工作流',
+      browsersTitle: '已发现浏览器实例',
+      connectBtn: '连接',
+      connected: '已连接',
     },
     en: {
-      navAll: 'Live Feed',
-      navProposals: 'Proposals',
-      navWires: 'Wires & Grants',
-      searchPlaceholder: 'Search tools, pages, notes, agents…',
+      navWorkflows: 'Workflows',
+      navAccess: 'External Access',
+      navSettings: 'Settings',
+      agentsHeading: 'Agents',
+      searchPlaceholder: 'Search tools, pages, scripts, agents…',
       refresh: 'Refresh',
       exportJSONL: 'Export JSONL',
-      kickSession: 'Kick Session',
+      kickSession: 'Kick',
+      renameSession: 'Rename',
+      deleteSession: 'Delete',
+      cleanFinished: 'Clean Finished',
       stopDesktop: 'Stop Desktop',
-      grpCloud: 'Cloud Wires',
-      grpLocal: 'Local Clients',
-      grpWeb: 'Web & System',
-      emptyTimelineTitle: 'Waiting for live runtime activity',
-      emptyTimelineSub: 'Runtime scripts (run) and task milestones (session) from local or cloud clients appear here in real time.',
+      emptyTimelineTitle: 'No activity yet',
+      emptyTimelineSub: 'Operations from this agent appear here in real time.',
       emptySearchTitle: 'No matching events',
-      emptySearchSub: 'Try another keyword (FTS5 full-text search across tools, args, outputs, and notes).',
-      emptyProposalsTitle: 'No pending Web MCP proposals',
-      emptyProposalsSub: 'Drafts created via capability_propose appear here for your review before anything runs.',
+      emptySearchSub: 'Try another keyword (FTS5 full-text search).',
       ranOps: (n) => `Ran ${n} ${n === 1 ? 'operation' : 'operations'}`,
       argsLabel: 'Arguments (Redacted)',
       resultLabel: 'Result',
       errorLabel: 'Error',
-      approve: 'Approve',
-      reject: 'Reject',
       readOnly: 'Read-only',
-      mutating: 'Mutating',
-      remoteReadOnly: 'Read-only tools only',
-      wireAttach: 'Attach',
-      wireDetach: 'Detach',
-      noTTL: 'No TTL',
-      tokensTitle: 'Named Remote Tokens (9316)',
-      tokensEmpty: 'No grants.remote.tokens configured. Run `lrmcp setup remote-token --id astra-1` to mint one.',
-      browsersTitle: 'Connected Browser Profiles',
-      browsersEmpty: 'No Chromium extension connected.',
-      webGrantsTitle: 'Website Grants',
-      webGrantsEmpty: 'No site grants configured yet; toggle them from the L extension popup.',
-      kickConfirm: 'Disconnect this session and mark it closed?',
-      deleteAgentTitle: 'Delete all records for this agent',
-      deleteSessionTitle: 'Delete this session',
-      deleteAgentConfirm: (id, n) => `Permanently delete all ${n} sessions and logs for "${id}"?`,
-      deleteSessionConfirm: (title) => `Permanently delete session "${title}" and its logs?`,
-      toastDeleted: (s, e) => `Deleted ${s} sessions · ${e} events`,
-      toastApproved: 'Proposal approved',
-      toastRejected: 'Proposal rejected',
-      toastDesktopStopped: 'Desktop physical control revoked',
-      toastKicked: 'Session closed',
+      mutating: 'Writable',
       searchTitle: (q) => `Search: "${q}"`,
       justNow: 'now',
       showMore: (n) => `Show ${n} more`,
       showLess: 'Collapse',
       untitledTask: (id) => `Session ${id}`,
+      deleteAgentTitle: 'Delete all records for this agent',
+      deleteSessionTitle: 'Delete this session',
+      deleteAgentConfirm: (id, n) => `Permanently delete all ${n} sessions and logs for "${id}"?`,
+      deleteSessionConfirm: (title) => `Permanently delete session "${title}" and its logs?`,
+      cleanFinishedConfirm: (id) => `Remove all finished/idle sessions for "${id}"?`,
+      kickConfirm: 'Disconnect this session and mark it closed?',
+      renamePrompt: 'Enter a new session title:',
+      toastDeleted: (s, e) => `Cleaned ${s} sessions · ${e} events`,
+      toastDesktopStopped: 'Desktop physical control revoked',
+      toastKicked: 'Session closed',
+      toastSaved: 'Saved & reloaded',
+      toastOpened: 'Opened local path',
+      toastCopied: 'Path copied',
+      openDir: 'Open Folder',
+      revealFile: 'Reveal File',
+      openScript: 'Open Script',
+      openDef: 'Open JSON',
+      copyPath: 'Copy Path',
+      newWorkflow: '+ New Workflow',
+      importGit: 'Import Git',
+      cloudSync: 'Cloud Sync',
+      wfEmptyTitle: 'No saved workflows yet',
+      wfEmptySub: 'Save workflows via workflows.save(...), click "Import Git" to pull a workflow repo, or create one directly.',
+      importTitle: 'Import Workflows from Git Repository',
+      importHint: 'Import from the repository root or workflows/. Imports are committed locally, and conflicts preserve your local files.',
+      importUrlPlaceholder: 'Git repo URL, e.g. https://github.com/user/local-runtime-workflows.git',
+      importRefPlaceholder: 'Branch or tag (optional)',
+      importNamesPlaceholder: 'Workflow names, comma-separated (optional)',
+      importNow: 'Import Now',
+      importing: 'Importing…',
+      toastImported: (n, skipped) => `Imported ${n} workflow(s)${skipped ? `, ${skipped} already identical` : ''}`,
+      syncTitle: 'Personal Workflow Repo Cloud Sync',
+      syncHint: 'Bind your local workflows directory to a private Git repository (e.g. local-runtime-workflows) to push and pull across devices.',
+      syncUrlPlaceholder: 'Remote URL, e.g. https://github.com/hicancan/local-runtime-workflows.git',
+      syncBind: 'Bind Remote',
+      syncPull: 'Pull',
+      syncPush: 'Push',
+      syncWorking: 'Syncing…',
+      toastSynced: 'Remote sync completed',
+      tabCode: 'Code & Definition',
+      tabGit: 'Git History',
+      wfScriptLabel: 'Script (.js)',
+      wfDefLabel: 'Definition & Scopes (.json)',
+      commitMsgPlaceholder: 'Optional commit message (auto-generated if blank)',
+      saveAndCommit: 'Save & Commit',
+      deleteWorkflow: 'Delete Workflow',
+      deleteWorkflowConfirm: (name) => `Delete workflow "${name}"? (Its deletion is recorded in Git history.)`,
+      wfDirtyBanner: 'Uncommitted external local edits detected',
+      commitSnapshot: 'Commit Snapshot',
+      rollbackBtn: 'Restore This Version',
+      rollbackConfirm: (name, hash) => `Restore "${name}" to commit ${hash}?`,
+      noCommits: 'No Git commits yet',
+      activeCallers: (n) => `${n} enabled ${n === 1 ? 'caller' : 'callers'}`,
+      accessEmpty: 'No external callers yet.',
+      disconnectAll: 'Disable All Callers',
+      disconnectAllConfirm: 'Disable all external callers and keep their access policies?',
+      addSitePlaceholder: 'Domain, e.g. studev.cn or hicancan.top',
+      addSiteBtn: 'Add Website',
+      addCaller: 'Add Caller',
+      callerID: 'Caller ID',
+      callerLabel: 'Display Name',
+      bindingsTitle: 'Connections',
+      addBinding: 'Add Connection',
+      moveBinding: 'Move Connection',
+      revokeBinding: 'Revoke Connection',
+      revokeBindingConfirm: (name) => `Revoke the connection for “${name}”?`,
+      bindingKind: 'Authentication',
+      bindingName: 'Connection name (optional)',
+      oauthClientID: 'Registered OAuth client ID',
+      bearer: 'Bearer Token',
+      oauth: 'OAuth',
+      openaiBinding: 'OpenAI Ingress',
+      channel: 'Channel',
+      save: 'Save',
+      cancel: 'Cancel',
+      copyToken: 'Copy Token',
+      tokenCopied: 'Token copied',
+      tokenIssued: 'Connection Token Issued',
+      tokenHint: 'This token is displayed once. Save it directly to your secret store.',
+      tunnelHeading: 'Tunnels',
+      tunnelUnconfigured: 'Setup Required',
+      cloudflareConfig: 'The public hostname and Cloudflare tunnel token are set in local configuration.',
+      openaiConfig: 'The tunnel ID and OpenAI connection key are set in local configuration.',
+      httpConfig: 'The remote HTTP listener address is set in local configuration.',
+      tunnelConfigKey: 'Config Keys',
+      tunActive: 'Running',
+      tunStopped: 'Stopped',
+      tunError: 'Error',
+      accessActive: 'Enabled',
+      accessStopped: 'Disabled',
+      accessExpired: 'Expired',
+      removeEntryConfirm: (name) => `Remove external access "${name}"?`,
+      modeWorkflows: 'Selected Workflows',
+      modeReadOnly: 'Read-Only',
+      modeFull: 'Full Runtime',
+      ttlForever: 'Forever',
+      ttl30m: '30 min',
+      ttl2h: '2 hours',
+      ttl24h: '24 hours',
+      ttlRemain: (m) => `${m}m left`,
+      noWorkflowsPicked: 'No workflows authorized',
+      browsersTitle: 'Discovered Browser Instances',
+      connectBtn: 'Connect',
+      connected: 'Connected',
     },
   };
 
@@ -110,13 +273,28 @@
   let theme = localStorage.getItem('lrmcp_ui_theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 
   const state = {
-    view: 'all', // 'all' | 'session' | 'proposals' | 'wires' | 'search'
+    view: '', // 'agent' | 'session' | 'workflows' | 'access' | 'settings' | 'search'
+    agentId: null,
     sessionId: null,
     searchQuery: '',
     status: null,
     sessions: [],
     events: [],
-    proposals: [],
+    workflows: [],
+    selectedWorkflow: null,
+    workflowDetail: null,
+    workflowTab: 'code', // 'code' | 'git'
+    creatingWorkflow: false,
+    wfPanel: '', // '' | 'import' | 'sync'
+    wfRemote: null,
+    wfBusy: false,
+    wfImport: { url: '', ref: '', names: '' },
+    wfRemoteDraft: null,
+    selectedCommit: null,
+    selectedDiff: '',
+    access: null,
+    accessBusy: false,
+    accessRevision: 0,
     openRows: new Set(),
     expandedGroups: new Set(),
     collapsedAgents: new Set(JSON.parse(localStorage.getItem('lrmcp_ui_collapsed_agents') || '[]')),
@@ -140,11 +318,11 @@
   }
 
   function showToast(msg) {
-    const el = $('toast');
-    el.textContent = msg;
-    el.classList.remove('hidden');
+    const elNode = $('toast');
+    elNode.textContent = msg;
+    elNode.classList.remove('hidden');
     clearTimeout(showToast._t);
-    showToast._t = setTimeout(() => el.classList.add('hidden'), 2400);
+    showToast._t = setTimeout(() => elNode.classList.add('hidden'), 2600);
   }
 
   async function apiGet(path) {
@@ -170,6 +348,9 @@
     const node = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs)) {
       if (k === 'class') node.className = v;
+      else if (k === 'value') node.value = v ?? '';
+      else if (k === 'checked') node.checked = Boolean(v);
+      else if (k === 'disabled') node.disabled = Boolean(v);
       else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
       else if (v !== null && v !== undefined && v !== false) node.setAttribute(k, v === true ? '' : String(v));
     }
@@ -178,6 +359,13 @@
       node.append(typeof c === 'string' ? document.createTextNode(c) : c);
     }
     return node;
+  }
+
+  function makeSwitch(checked, onChange, disabled = false, label = '') {
+    const input = el('input', { type: 'checkbox', checked, disabled, 'aria-label': label || undefined });
+    input.addEventListener('click', (e) => e.stopPropagation());
+    input.addEventListener('change', (e) => { e.stopPropagation(); onChange(input.checked); });
+    return el('label', { class: 'switch', onClick: (e) => e.stopPropagation() }, input, el('span', { class: 'switch-track' }));
   }
 
   function relTime(ms) {
@@ -192,8 +380,13 @@
 
   function formatClock(ms) {
     if (!ms) return '';
-    const d = new Date(ms);
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+    return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  }
+
+  function formatDateTime(sec) {
+    if (!sec) return '';
+    const d = new Date(sec * 1000);
+    return d.toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
   }
 
   function formatDur(ms) {
@@ -222,143 +415,160 @@
     return t('untitledTask', tail || s.agent_id || raw);
   }
 
+  function extractSessionArtifacts(s) {
+    const out = [];
+    if (!s?.result_json) return out;
+    try {
+      const parsed = JSON.parse(s.result_json);
+      if (Array.isArray(parsed?.artifacts)) {
+        for (const a of parsed.artifacts) {
+          if (typeof a === 'string' && a.trim()) out.push(a.trim());
+        }
+      }
+    } catch { /* ignore */ }
+    return out;
+  }
+
   function saveCollapsedAgents() {
     try { localStorage.setItem('lrmcp_ui_collapsed_agents', JSON.stringify([...state.collapsedAgents])); } catch { /* ignore */ }
+  }
+
+  function realAgentFolders() {
+    const folderMap = new Map();
+    for (const s of state.sessions) {
+      if (s.wire === 'system' || s.agent_id === 'lrmcp-daemon') continue;
+      const key = s.agent_id || s.wire || 'unknown';
+      let folder = folderMap.get(key);
+      if (!folder) {
+        folder = { key, agentId: key, wire: s.wire, latest: s.last_seen_at || 0, sessions: [] };
+        folderMap.set(key, folder);
+      }
+      folder.sessions.push(s);
+      if ((s.last_seen_at || 0) > folder.latest) {
+        folder.latest = s.last_seen_at || 0;
+        folder.wire = s.wire;
+      }
+    }
+    const folders = [...folderMap.values()];
+    folders.sort((a, b) => b.latest - a.latest);
+    return folders;
   }
 
   function renderSidebar() {
     for (const btn of document.querySelectorAll('.nav-item')) {
       btn.classList.toggle('active', state.view === btn.dataset.view);
     }
-    const stats = state.status?.audit_stats;
-    $('totalEventsBadge').textContent = String(stats?.events ?? state.events.length);
-    const pCount = state.proposals.length;
-    $('proposalsBadge').textContent = String(pCount);
-    $('proposalsBadge').classList.toggle('hidden', pCount === 0);
-    const activeWires = (state.status?.tunnels || []).filter((w) => w.state === 'active').length;
-    $('wiresBadge').textContent = String(activeWires);
+    const enabledWf = state.workflows.filter((w) => !w.definition?.disabled).length;
+    $('workflowsBadge').textContent = String(enabledWf);
+    const activeExt = state.access?.active_external ?? state.status?.access?.active_external ?? 0;
+    $('accessBadge').textContent = String(activeExt);
+    $('accessBadge').className = `badge ${activeExt > 0 ? 'warn' : 'muted'}`;
 
-    // Group sessions into collapsible per-Agent folders (Codex / AGY style),
-    // keeping system daemon events neatly at the bottom.
-    const folderMap = new Map();
-    for (const s of state.sessions) {
-      const key = s.agent_id || s.wire || 'unknown';
-      let folder = folderMap.get(key);
-      if (!folder) {
-        folder = { key, agentId: key, wire: s.wire, isSystem: s.wire === 'system', latest: s.last_seen_at || 0, sessions: [] };
-        folderMap.set(key, folder);
-      }
-      folder.sessions.push(s);
-      if ((s.last_seen_at || 0) > folder.latest) {
-        folder.latest = s.last_seen_at || 0;
-        if (s.wire) folder.wire = s.wire;
-      }
-    }
-    const folders = [...folderMap.values()].sort((a, b) => {
-      if (a.isSystem !== b.isSystem) return a.isSystem ? 1 : -1;
-      return b.latest - a.latest;
-    });
-
+    const folders = realAgentFolders();
     const host = $('sessionGroups');
     host.replaceChildren();
-    const PAGE_LIMIT = 6;
+
     for (const f of folders) {
+      f.sessions.sort((a, b) => (b.last_seen_at || 0) - (a.last_seen_at || 0));
       const isCollapsed = state.collapsedAgents.has(f.key);
-      const isCloud = wireBucket(f.wire) === 'cloud';
-      const showAll = state.expandedAgentLists.has(f.key);
-      const visible = showAll ? f.sessions : f.sessions.slice(0, PAGE_LIMIT);
+      const isExpandedList = state.expandedAgentLists.has(f.key);
+      const limit = isExpandedList ? f.sessions.length : 5;
+      const visible = f.sessions.slice(0, limit);
+      const isAgentSelected = state.view === 'agent' && state.agentId === f.agentId;
 
       const childrenWrap = el('div', { class: 'agent-children' });
       for (const s of visible) {
+        const dotCls = s.status === 'working' ? 'working' : (s.status === 'error' ? 'error' : (s.status === 'active' || s.status === 'waiting' || s.status === 'queued' ? 'active' : ''));
         const isActive = state.view === 'session' && state.sessionId === s.id;
-        const dotClass = s.status === 'working' ? 'working' : (s.status === 'error' ? 'error' : (Date.now() - s.last_seen_at < 300000 && s.status !== 'closed' && s.status !== 'done' && s.status !== 'idle' ? 'active' : ''));
-        const itemBtn = el('button', {
+        const titleTxt = sessionDisplayTitle(s);
+        const subParts = [`${s.tool_count || 0} ops`];
+        if (s.cwd) subParts.push('📁');
+        if (s.error_count > 0) subParts.push(`${s.error_count} err`);
+        const sessionBtn = el('button', {
           type: 'button',
           class: `session-item${isActive ? ' active' : ''}`,
-          title: `${s.agent_id} · ${s.id} (${s.tool_count} ops)`,
           onClick: () => selectSession(s.id),
         },
-          el('span', { class: `s-dot ${dotClass}` }),
+          el('span', { class: `s-dot ${dotCls}` }),
           el('div', { class: 's-body' },
             el('div', { class: 's-top' },
-              el('span', { class: 's-title' }, sessionDisplayTitle(s)),
+              el('span', { class: 's-title', title: titleTxt }, titleTxt),
               el('span', { class: 's-time' }, relTime(s.last_seen_at)),
             ),
-            (s.tool_count > 0 || s.error_count > 0) ? el('div', { class: 's-sub' },
-              el('span', {}, `${s.tool_count} ops`),
-              s.error_count > 0 ? el('span', { style: 'color:var(--err)' }, `${s.error_count} err`) : null,
-            ) : null,
+            el('div', { class: 's-sub' },
+              el('span', {}, subParts.join(' · ')),
+              s.assignee ? el('span', { style: 'color:var(--accent)' }, `→ ${s.assignee}`) : null,
+            ),
           ),
         );
-        if (f.isSystem) {
-          childrenWrap.append(itemBtn);
-        } else {
-          childrenWrap.append(el('div', { class: `session-row${isActive ? ' active' : ''}` },
-            itemBtn,
-            el('button', {
-              type: 'button',
-              class: 'row-del-btn',
-              title: t('deleteSessionTitle'),
-              'aria-label': t('deleteSessionTitle'),
-              onClick: (ev) => {
-                ev.stopPropagation();
-                if (!confirm(t('deleteSessionConfirm', sessionDisplayTitle(s)))) return;
-                void deleteAudit({ session_ids: [s.id] });
-              },
-            }, '×'),
-          ));
-        }
+        const delBtn = el('button', {
+          type: 'button',
+          class: 'row-del-btn',
+          title: t('deleteSessionTitle'),
+          onClick: (e) => {
+            e.stopPropagation();
+            if (!confirm(t('deleteSessionConfirm', titleTxt))) return;
+            void deleteAudit({ session_ids: [s.id] });
+          },
+        }, '×');
+        childrenWrap.append(el('div', { class: `session-row${isActive ? ' active' : ''}` }, sessionBtn, delBtn));
       }
-      if (f.sessions.length > PAGE_LIMIT) {
+
+      if (f.sessions.length > 5) {
         childrenWrap.append(el('button', {
           type: 'button',
           class: 'more-btn',
           onClick: () => {
-            if (showAll) state.expandedAgentLists.delete(f.key);
+            if (isExpandedList) state.expandedAgentLists.delete(f.key);
             else state.expandedAgentLists.add(f.key);
             renderSidebar();
           },
-        }, showAll ? t('showLess') : t('showMore', f.sessions.length - PAGE_LIMIT)));
+        }, isExpandedList ? t('showLess') : t('showMore', f.sessions.length - 5)));
       }
 
-      const headerBtn = el('button', {
+      const chevBtn = el('button', {
         type: 'button',
-        class: 'agent-header',
-        onClick: () => {
+        class: 'icon-btn',
+        style: 'border:none;background:transparent;width:20px;padding:0;height:24px',
+        onClick: (e) => {
+          e.stopPropagation();
           if (state.collapsedAgents.has(f.key)) state.collapsedAgents.delete(f.key);
           else state.collapsedAgents.add(f.key);
           saveCollapsedAgents();
           renderSidebar();
         },
-      },
-        el('span', { class: 'agent-chev' }, '▾'),
-        el('span', { class: 'agent-name' }, f.agentId),
-        el('span', { class: `agent-wire${isCloud ? ' cloud' : ''}` }, f.wire),
-        el('span', { class: 'agent-count' }, String(f.sessions.length)),
-      );
-      const headerNode = f.isSystem ? headerBtn : el('div', { class: 'agent-header-row' },
-        headerBtn,
+      }, el('span', { class: 'agent-chev' }, '▾'));
+
+      const wireCls = wireBucket(f.wire) === 'cloud' ? 'agent-wire cloud' : 'agent-wire';
+      const headerNode = el('div', { class: `agent-header-row${isAgentSelected ? ' active' : ''}` },
+        chevBtn,
+        el('button', {
+          type: 'button',
+          class: 'agent-header',
+          style: 'padding-left:2px',
+          onClick: () => selectAgent(f.agentId),
+        },
+          el('span', { class: 'agent-name', title: f.agentId }, f.agentId),
+          el('span', { class: wireCls }, f.wire),
+          el('span', { class: 'agent-count' }, String(f.sessions.length)),
+        ),
         el('button', {
           type: 'button',
           class: 'row-del-btn',
           title: t('deleteAgentTitle'),
-          'aria-label': t('deleteAgentTitle'),
-          onClick: (ev) => {
-            ev.stopPropagation();
+          onClick: (e) => {
+            e.stopPropagation();
             if (!confirm(t('deleteAgentConfirm', f.agentId, f.sessions.length))) return;
             void deleteAudit({ agent_ids: [f.agentId] });
           },
         }, '×'),
       );
-      const folderEl = el('div', { class: `agent-folder${isCollapsed ? ' collapsed' : ''}` },
-        headerNode,
-        childrenWrap,
-      );
-      host.append(folderEl);
+      host.append(el('div', { class: `agent-folder${isCollapsed ? ' collapsed' : ''}` }, headerNode, childrenWrap));
     }
 
     if (state.status) {
       $('versionLabel').textContent = `v${state.status.version}`;
+      const stats = state.status.audit_stats;
       const kb = stats?.db_bytes ? `${Math.max(1, Math.round(stats.db_bytes / 1024))} KB` : 'WAL';
       $('dbStatsLabel').textContent = `${stats?.sessions ?? 0}s · ${kb}`;
     }
@@ -369,18 +579,15 @@
     if (!st) return;
     const pills = $('wireControls');
     pills.replaceChildren();
-    for (const w of (st.tunnels || [])) {
-      if (!w.configured && w.state !== 'active' && w.state !== 'error') continue;
+    for (const w of visibleTunnels()) {
       const cls = w.state === 'active' ? 'wire-btn on' : (w.state === 'error' ? 'wire-btn err' : 'wire-btn');
-      const ttlTxt = w.ttl_remaining_seconds ? ` · ${Math.ceil(w.ttl_remaining_seconds / 60)}m` : '';
       pills.append(el('button', {
         type: 'button',
         class: cls,
-        title: w.last_error || w.address || w.name,
-        onClick: () => toggleWire(w.name, w.state !== 'active', 0),
-      }, el('span', { class: 'dot-sm' }), `${w.name}${ttlTxt}`));
+        title: tunnelState(w),
+        onClick: () => void selectAccessView('settings'),
+      }, el('span', { class: 'dot-sm' }), channelName(w.name)));
     }
-
     const browsers = (st.browser?.instances || []).filter((b) => b.connected).length;
     $('browserPill').textContent = `Browser: ${browsers}`;
     $('stdioPill').textContent = `Local: ${st.attached_stdio ?? 0}`;
@@ -391,55 +598,88 @@
   function renderTopbar() {
     const meta = $('viewMeta');
     meta.replaceChildren();
-    const kickBtn = $('kickBtn');
-    const exportBtn = $('exportBtn');
-    kickBtn.classList.add('hidden');
+    const actions = $('topbarActions');
+    actions.replaceChildren();
+    const addRefresh = () => actions.append(el('button', { type: 'button', class: 'btn', onClick: () => refreshAll() }, t('refresh')));
 
-    if (state.view === 'all') {
-      $('viewTitle').textContent = t('navAll');
-      exportBtn.href = '/ui/api/export';
-      exportBtn.classList.remove('hidden');
+    if (state.view === 'workflows') {
+      $('viewTitle').textContent = t('navWorkflows');
+      meta.append(el('span', { class: 'pill' }, `${state.workflows.length}`));
+      actions.append(el('button', {
+        type: 'button',
+        class: `btn${state.wfPanel === 'import' ? ' primary' : ''}`,
+        onClick: () => { state.wfPanel = state.wfPanel === 'import' ? '' : 'import'; renderContent(); },
+      }, t('importGit')));
+      actions.append(el('button', {
+        type: 'button',
+        class: `btn${state.wfPanel === 'sync' ? ' primary' : ''}`,
+        onClick: () => void toggleWorkflowSyncPanel(),
+      }, t('cloudSync')));
+      actions.append(el('button', { type: 'button', class: 'btn primary', onClick: () => startNewWorkflow() }, t('newWorkflow')));
+      addRefresh();
+    } else if (state.view === 'access') {
+      $('viewTitle').textContent = t('navAccess');
+      const n = state.access?.active_external ?? 0;
+      meta.append(el('span', { class: `pill ${n > 0 ? 'ok' : ''}` }, t('activeCallers', n)));
+      addRefresh();
+    } else if (state.view === 'settings') {
+      $('viewTitle').textContent = t('navSettings');
+      addRefresh();
     } else if (state.view === 'search') {
       $('viewTitle').textContent = t('searchTitle', state.searchQuery);
-      exportBtn.classList.add('hidden');
-    } else if (state.view === 'proposals') {
-      $('viewTitle').textContent = t('navProposals');
-      exportBtn.classList.add('hidden');
-    } else if (state.view === 'wires') {
-      $('viewTitle').textContent = t('navWires');
-      exportBtn.classList.add('hidden');
+      addRefresh();
+    } else if (state.view === 'agent') {
+      $('viewTitle').textContent = state.agentId || 'Agent';
+      const sessions = state.sessions.filter((s) => s.agent_id === state.agentId);
+      meta.append(el('span', { class: 'pill' }, `${sessions.length} sessions`));
+      actions.append(el('button', {
+        type: 'button',
+        class: 'btn',
+        onClick: () => cleanAgentFinished(state.agentId),
+      }, t('cleanFinished')));
+      addRefresh();
     } else if (state.view === 'session') {
       const s = state.sessions.find((x) => x.id === state.sessionId);
       const titleEl = $('viewTitle');
       if (s) {
         titleEl.replaceChildren(
-          el('span', { class: 'crumb-agent' }, s.agent_id || s.wire),
+          el('span', { class: 'crumb-agent', style: 'cursor:pointer', onClick: () => selectAgent(s.agent_id) }, s.agent_id || s.wire),
           el('span', { class: 'crumb-sep' }, '/'),
           document.createTextNode(sessionDisplayTitle(s)),
         );
         meta.append(el('span', { class: `pill ${wireBucket(s.wire) === 'cloud' ? 'cloud' : ''}` }, s.wire));
+        if (s.assignee) meta.append(el('span', { class: 'pill cloud' }, `→ ${s.assignee}`));
         if (s.status) meta.append(el('span', { class: `pill ${s.status === 'error' ? 'err' : (s.status === 'working' ? 'ok' : '')}` }, s.status));
-        if (s.status !== 'closed' && s.wire !== 'system') kickBtn.classList.remove('hidden');
+        actions.append(el('button', { type: 'button', class: 'btn', onClick: () => renameSession(s) }, t('renameSession')));
+        actions.append(el('a', { class: 'btn', href: `/ui/api/export?session_id=${encodeURIComponent(s.id)}`, download: '' }, t('exportJSONL')));
+        if (s.status !== 'closed' && s.status !== 'done') {
+          actions.append(el('button', { type: 'button', class: 'btn danger-ghost', onClick: () => kickSession(s.id) }, t('kickSession')));
+        }
+        actions.append(el('button', {
+          type: 'button',
+          class: 'btn danger-ghost',
+          onClick: () => {
+            if (!confirm(t('deleteSessionConfirm', sessionDisplayTitle(s)))) return;
+            void deleteAudit({ session_ids: [s.id] });
+          },
+        }, t('deleteSession')));
       } else {
-        titleEl.textContent = state.sessionId;
+        titleEl.textContent = state.sessionId || '';
       }
-      exportBtn.href = `/ui/api/export?session_id=${encodeURIComponent(state.sessionId || '')}`;
-      exportBtn.classList.remove('hidden');
+      addRefresh();
     }
   }
 
   function buildBlocks(events) {
     const blocks = [];
     let currentTools = null;
-    const flush = () => {
-      if (currentTools) { blocks.push(currentTools); currentTools = null; }
-    };
+    const flush = () => { if (currentTools) { blocks.push(currentTools); currentTools = null; } };
     for (const ev of events) {
       if (ev.kind === 'note' || ev.kind === 'system') {
         flush();
         blocks.push({ type: ev.kind, event: ev });
       } else {
-        if (!currentTools || (state.view === 'all' && currentTools.sessionId !== ev.session_id)) {
+        if (!currentTools || (state.view !== 'session' && currentTools.sessionId !== ev.session_id)) {
           flush();
           currentTools = { type: 'tools', sessionId: ev.session_id, agentId: ev.agent_id, wire: ev.wire, events: [] };
         }
@@ -488,7 +728,7 @@
           const parsedRes = ev.result_json ? JSON.parse(ev.result_json) : null;
           const subOps = Array.isArray(parsedRes?.sub_ops) ? parsedRes.sub_ops : [];
           if (subOps.length > 0) {
-            const list = el('div', { style: 'display:flex;flex-direction:column;gap:4px;margin-bottom:8px' },
+            detail.append(el('div', { style: 'display:flex;flex-direction:column;gap:4px;margin-bottom:8px' },
               el('div', { class: 'kv-label' }, `Sub-operations (${subOps.length})`),
               ...subOps.map((op) => el('div', { style: 'display:flex;gap:8px;align-items:center;font-family:var(--mono);font-size:12px;opacity:.9' },
                 el('span', { style: op.status === 'error' ? 'color:var(--err)' : 'color:var(--ok)' }, op.status === 'error' ? '✕' : '✓'),
@@ -496,8 +736,7 @@
                 op.target ? el('span', { style: 'opacity:.75;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, op.target) : null,
                 op.duration_ms ? el('span', { style: 'margin-left:auto;opacity:.6' }, formatDur(op.duration_ms)) : null,
               )),
-            );
-            detail.append(list);
+            ));
           }
         } catch { /* ignore */ }
         const argsStr = prettyJSON(ev.args_json);
@@ -511,8 +750,46 @@
     return row;
   }
 
+  function renderSessionPathBar(s) {
+    if (!s) return null;
+    const artifacts = extractSessionArtifacts(s);
+    if (!s.cwd && artifacts.length === 0) return null;
+    const chips = [];
+    if (s.cwd) {
+      chips.push(el('div', { class: 'path-chip' },
+        el('span', {}, '📁'),
+        el('span', { class: 'path-chip-text', title: s.cwd }, s.cwd),
+        el('button', { type: 'button', class: 'path-chip-btn', onClick: () => openSessionPath(s.cwd, false) }, t('openDir')),
+      ));
+    }
+    for (const art of artifacts) {
+      const isURL = art.startsWith('http://') || art.startsWith('https://');
+      if (isURL) {
+        chips.push(el('a', { class: 'path-chip', href: art, target: '_blank', rel: 'noreferrer' }, el('span', {}, '🔗'), el('span', { class: 'path-chip-text' }, art)));
+      } else {
+        chips.push(el('div', { class: 'path-chip' },
+          el('span', {}, '📄'),
+          el('span', { class: 'path-chip-text', title: art }, art),
+          el('button', { type: 'button', class: 'path-chip-btn', onClick: () => openSessionPath(art, true) }, t('revealFile')),
+        ));
+      }
+    }
+    return el('div', { class: 'path-bar' }, ...chips);
+  }
+
   function renderTimeline(events, isSearch) {
     const col = el('div', { class: 'stream-col' });
+    if (state.view === 'session') {
+      const s = state.sessions.find((x) => x.id === state.sessionId);
+      const pathBar = renderSessionPathBar(s);
+      if (pathBar) col.append(pathBar);
+      if (s?.prompt) {
+        col.append(el('div', { class: 'card' },
+          el('div', { class: 'kv-label' }, 'Task Prompt'),
+          el('div', { class: 'note-text' }, s.prompt),
+        ));
+      }
+    }
     if (!events.length) {
       col.append(el('div', { class: 'empty-state' },
         el('h2', {}, isSearch ? t('emptySearchTitle') : t('emptyTimelineTitle')),
@@ -550,11 +827,11 @@
       const errCnt = blk.events.filter((e) => e.status === 'error').length;
 
       const labelParts = [t('ranOps', blk.events.length)];
-      if (state.view === 'all' || isSearch) labelParts.push(`· ${blk.agentId} (${blk.wire})`);
+      if (isSearch) labelParts.push(`· ${blk.agentId} (${blk.wire})`);
       if (totalMS > 0) labelParts.push(`· ${formatDur(totalMS)}`);
       if (errCnt > 0) labelParts.push(`· ${errCnt} err`);
 
-      const grp = el('section', { class: `tool-group${isExpanded ? '' : ' collapsed'}` },
+      col.append(el('section', { class: `tool-group${isExpanded ? '' : ' collapsed'}` },
         el('button', {
           type: 'button',
           class: 'group-toggle',
@@ -565,149 +842,526 @@
           },
         }, el('span', {}, labelParts.join(' ')), el('span', { class: 'chev' }, '▾')),
         el('div', { class: 'tool-rail' }, ...blk.events.map(renderToolRow)),
-      );
-      col.append(grp);
+      ));
     });
     return col;
   }
 
-  function renderProposals() {
-    const col = el('div', { class: 'stream-col' });
-    if (!state.proposals.length) {
-      col.append(el('div', { class: 'empty-state' },
-        el('h2', {}, t('emptyProposalsTitle')),
-        el('p', {}, t('emptyProposalsSub')),
-      ));
-      return col;
+  function renderDiffBox(diffText) {
+    const box = el('div', { class: 'diff-box' });
+    for (const line of String(diffText || '').split('\n')) {
+      let cls = 'diff-line';
+      if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff ') || line.startsWith('index ')) cls += ' diff-meta';
+      else if (line.startsWith('@@')) cls += ' diff-hunk';
+      else if (line.startsWith('+')) cls += ' diff-add';
+      else if (line.startsWith('-')) cls += ' diff-del';
+      box.append(el('div', { class: cls }, line || ' '));
     }
-    for (const p of state.proposals) {
-      const d = p.definition || {};
-      const ro = Boolean(d.annotations?.readOnlyHint);
-      col.append(el('div', { class: 'card' },
+    return box;
+  }
+
+  function renderWorkflowPanel() {
+    if (state.wfPanel === 'import') {
+      const draft = state.wfImport;
+      const fields = ['url', 'ref', 'names'].map((name) => el('input', {
+        class: 'input-sm',
+        type: 'text',
+        value: draft[name],
+        placeholder: t({ url: 'importUrlPlaceholder', ref: 'importRefPlaceholder', names: 'importNamesPlaceholder' }[name]),
+        'aria-label': t({ url: 'importUrlPlaceholder', ref: 'importRefPlaceholder', names: 'importNamesPlaceholder' }[name]),
+        required: name === 'url',
+        disabled: state.wfBusy,
+        onInput: event => { draft[name] = event.target.value; },
+      }));
+      return el('div', { class: 'wf-drawer' },
         el('div', { class: 'card-head' },
-          el('div', { class: 'card-title' }, `${d.title || d.name} (${d.name})`),
-          el('span', { class: `pill ${ro ? 'ok' : 'err'}` }, ro ? t('readOnly') : t('mutating')),
+          el('div', {},
+            el('div', { class: 'card-title' }, t('importTitle')),
+            el('p', { class: 'card-desc' }, t('importHint')),
+          ),
+          el('button', { type: 'button', class: 'icon-btn', onClick: () => { state.wfPanel = ''; renderContent(); } }, '✕'),
         ),
-        el('p', { class: 'card-desc' }, d.description || ''),
-        el('div', { class: 'card-row' }, el('span', {}, (d.origins || []).join(', '))),
-        el('pre', { class: 'code-box' }, p.script || ''),
-        el('div', { style: 'display:flex;gap:8px;justify-content:flex-end' },
-          el('button', { type: 'button', class: 'btn danger-ghost', onClick: () => decideProposal('reject', d.name) }, t('reject')),
-          el('button', { type: 'button', class: 'btn primary', onClick: () => decideProposal('approve', d.name) }, t('approve')),
+        el('form', { class: 'wf-drawer-row wf-import-form', onSubmit: event => {
+          event.preventDefault();
+          if (!draft.url.trim() || state.wfBusy) return;
+          const selected = draft.names.split(/[,，]/).map(name => name.trim()).filter(Boolean);
+          void importWorkflowsFromGit(draft.url.trim(), draft.ref.trim(), selected);
+        } },
+          ...fields,
+          el('button', { type: 'submit', class: 'btn primary', disabled: state.wfBusy }, state.wfBusy ? t('importing') : t('importNow')),
         ),
-      ));
+      );
     }
+    if (state.wfPanel === 'sync') {
+      const rem = state.wfRemote || {};
+      const urlInput = el('input', {
+        class: 'input-sm', value: state.wfRemoteDraft ?? rem.remote_url ?? '',
+        placeholder: t('syncUrlPlaceholder'), 'aria-label': t('syncUrlPlaceholder'),
+        style: 'flex:1;min-width:280px', disabled: state.wfBusy,
+        onInput: event => { state.wfRemoteDraft = event.target.value; },
+      });
+      return el('div', { class: 'wf-drawer' },
+        el('div', { class: 'card-head' },
+          el('div', {},
+            el('div', { class: 'card-title', style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap' },
+              t('syncTitle'),
+              rem.branch ? el('span', { class: 'pill cloud', style: 'font-family:var(--mono)' }, rem.branch) : null,
+              rem.dirty ? el('span', { class: 'pill err' }, 'dirty') : null,
+            ),
+            el('p', { class: 'card-desc' }, rem.repo_root ? `${t('syncHint')} (${rem.repo_root})` : t('syncHint')),
+          ),
+          el('button', { type: 'button', class: 'icon-btn', onClick: () => { state.wfPanel = ''; renderContent(); } }, '✕'),
+        ),
+        el('div', { class: 'wf-drawer-row' },
+          urlInput,
+          el('button', {
+            type: 'button',
+            class: 'btn',
+            disabled: state.wfBusy,
+            onClick: () => { if (urlInput.value.trim()) void syncWorkflowRemote('set_remote', urlInput.value.trim()); },
+          }, t('syncBind')),
+          el('button', {
+            type: 'button',
+            class: 'btn',
+            disabled: state.wfBusy || !rem.remote_url,
+            onClick: () => void syncWorkflowRemote('pull', ''),
+          }, state.wfBusy ? t('syncWorking') : t('syncPull')),
+          el('button', {
+            type: 'button',
+            class: 'btn primary',
+            disabled: state.wfBusy || !rem.remote_url,
+            onClick: () => void syncWorkflowRemote('push', ''),
+          }, state.wfBusy ? t('syncWorking') : t('syncPush')),
+        ),
+        rem.output ? el('pre', { class: 'code-box', style: 'max-height:110px' }, rem.output) : null,
+      );
+    }
+    return null;
+  }
+
+  function renderWorkflows() {
+    const wrap = el('div', { class: 'wf-wrap' });
+    const drawer = renderWorkflowPanel();
+    if (drawer) wrap.append(drawer);
+
+    if (!state.workflows.length && !state.creatingWorkflow) {
+      wrap.append(el('div', { class: 'empty-state' },
+        el('h2', {}, t('wfEmptyTitle')),
+        el('p', {}, t('wfEmptySub')),
+      ));
+      return wrap;
+    }
+
+    const listCol = el('div', { class: 'wf-list' });
+    const byNS = new Map();
+    for (const w of state.workflows) {
+      const name = w.definition?.name || '';
+      const ns = name.includes('.') ? name.split('.')[0] : 'other';
+      if (!byNS.has(ns)) byNS.set(ns, []);
+      byNS.get(ns).push(w);
+    }
+
+    for (const [ns, items] of byNS.entries()) {
+      const grp = el('div', {}, el('div', { class: 'wf-ns-title' }, ns));
+      for (const w of items) {
+        const d = w.definition || {};
+        const active = !state.creatingWorkflow && state.selectedWorkflow === d.name;
+        const enabled = !d.disabled;
+        const itemNode = el('div', {
+          class: `wf-item${active ? ' active' : ''}${enabled ? '' : ' disabled'}`,
+          onClick: () => selectWorkflow(d.name),
+        },
+          el('div', { class: 'wf-item-main' },
+            el('div', { class: 'wf-item-name' },
+              w.dirty ? el('span', { class: 'dirty-dot', title: t('wfDirtyBanner') }) : null,
+              el('span', {}, d.name),
+            ),
+            el('div', { class: 'wf-item-sub' },
+              ...(d.scopes || []).map((sc) => el('span', { class: `pill ${sc === 'proc' || sc === 'desktop' || sc === 'fs.write' ? 'err' : 'cloud'}` }, sc)),
+            ),
+          ),
+          makeSwitch(enabled, (on) => toggleWorkflow(d.name, on)),
+        );
+        grp.append(itemNode);
+      }
+      listCol.append(grp);
+    }
+
+    const detailCol = el('div', { class: 'wf-detail' });
+    if (state.creatingWorkflow) {
+      const nameInput = el('input', { class: 'input-sm', placeholder: 'namespace.action, e.g. demo.fetch', style: 'width:260px;font-family:var(--mono)' });
+      const defArea = el('textarea', { class: 'code-editor sm', value: JSON.stringify({
+        title: 'My Workflow',
+        description: 'Reusable run workflow',
+        scopes: ['browser'],
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false },
+        annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      }, null, 2) });
+      const scriptArea = el('textarea', { class: 'code-editor', value: 'async function (input) {\n  return { ok: true };\n}\n' });
+      const msgInput = el('input', { class: 'input-sm', placeholder: t('commitMsgPlaceholder'), style: 'flex:1' });
+      detailCol.append(
+        el('div', { class: 'wf-head' },
+          el('div', { class: 'wf-title-block' }, el('h2', {}, t('newWorkflow'))),
+          el('div', { class: 'wf-actions' },
+            el('button', { type: 'button', class: 'btn', onClick: () => { state.creatingWorkflow = false; renderContent(); } }, '✕'),
+          ),
+        ),
+        el('div', { class: 'editor-grid' },
+          el('div', {}, el('div', { class: 'kv-label' }, 'Workflow Name'), nameInput),
+          el('div', {}, el('div', { class: 'kv-label' }, t('wfScriptLabel')), scriptArea),
+          el('div', {}, el('div', { class: 'kv-label' }, t('wfDefLabel')), defArea),
+          el('div', { style: 'display:flex;gap:8px;align-items:center' },
+            msgInput,
+            el('button', {
+              type: 'button',
+              class: 'btn primary',
+              onClick: () => saveWorkflow(nameInput.value.trim(), defArea.value, scriptArea.value, msgInput.value.trim()),
+            }, t('saveAndCommit')),
+          ),
+        ),
+      );
+    } else if (state.workflowDetail) {
+      const det = state.workflowDetail;
+      const d = det.definition || {};
+      const enabled = !d.disabled;
+      const hist = det.history || { commits: [] };
+      const ro = Boolean(d.annotations?.readOnlyHint);
+
+      detailCol.append(
+        el('div', { class: 'wf-head' },
+          el('div', { class: 'wf-title-block' },
+            el('h2', {},
+              d.title || d.name,
+              el('span', { class: 'pill', style: 'font-family:var(--mono)' }, d.name),
+              el('span', { class: `pill ${ro ? 'ok' : 'err'}` }, ro ? t('readOnly') : t('mutating')),
+            ),
+            el('p', {}, d.description || ''),
+          ),
+          el('div', { class: 'wf-actions' },
+            makeSwitch(enabled, (on) => toggleWorkflow(d.name, on)),
+            el('button', { type: 'button', class: 'btn', onClick: () => openWorkflowPath(d.name, 'script', false) }, t('openScript')),
+            el('button', { type: 'button', class: 'btn', onClick: () => openWorkflowPath(d.name, 'script', true) }, t('openDir')),
+            el('button', { type: 'button', class: 'btn', onClick: () => { navigator.clipboard?.writeText(det.script_path || ''); showToast(t('toastCopied')); } }, t('copyPath')),
+            el('button', {
+              type: 'button',
+              class: 'btn danger-ghost',
+              onClick: () => { if (confirm(t('deleteWorkflowConfirm', d.name))) void deleteWorkflow(d.name); },
+            }, t('deleteWorkflow')),
+          ),
+        ),
+        el('div', { class: 'path-bar' },
+          el('div', { class: 'path-chip' },
+            el('span', {}, '📄'),
+            el('span', { class: 'path-chip-text', title: det.script_path }, det.script_path || ''),
+            el('button', { type: 'button', class: 'path-chip-btn', onClick: () => openWorkflowPath(d.name, 'definition', false) }, t('openDef')),
+          ),
+          ...(d.scopes || []).map((sc) => el('span', { class: `pill ${sc === 'proc' || sc === 'desktop' || sc === 'fs.write' ? 'err' : 'cloud'}` }, sc)),
+          ...(d.origins || []).map((o) => el('span', { class: 'pill', style: 'font-family:var(--mono)' }, o)),
+          ...(d.programs || []).map((p) => el('span', { class: 'pill err', style: 'font-family:var(--mono)' }, p)),
+        ),
+        el('div', { class: 'wf-tabs' },
+          el('button', { type: 'button', class: `wf-tab${state.workflowTab === 'code' ? ' active' : ''}`, onClick: () => { state.workflowTab = 'code'; renderContent(); } }, t('tabCode')),
+          el('button', { type: 'button', class: `wf-tab${state.workflowTab === 'git' ? ' active' : ''}`, onClick: () => { state.workflowTab = 'git'; renderContent(); } },
+            `${t('tabGit')} (${(hist.commits || []).length})`,
+            hist.dirty ? el('span', { class: 'dirty-dot', style: 'display:inline-block;margin-left:6px' }) : null,
+          ),
+        ),
+      );
+
+      if (state.workflowTab === 'code') {
+        const scriptArea = el('textarea', { class: 'code-editor', value: det.script || '' });
+        const defArea = el('textarea', { class: 'code-editor sm', value: det.definition_json || '' });
+        const msgInput = el('input', { class: 'input-sm', placeholder: t('commitMsgPlaceholder'), style: 'flex:1' });
+        detailCol.append(el('div', { class: 'editor-grid' },
+          el('div', {}, el('div', { class: 'kv-label' }, t('wfScriptLabel')), scriptArea),
+          el('div', {}, el('div', { class: 'kv-label' }, t('wfDefLabel')), defArea),
+          el('div', { style: 'display:flex;gap:8px;align-items:center' },
+            msgInput,
+            el('button', {
+              type: 'button',
+              class: 'btn primary',
+              onClick: () => saveWorkflow(d.name, defArea.value, scriptArea.value, msgInput.value.trim()),
+            }, t('saveAndCommit')),
+          ),
+        ));
+      } else {
+        if (hist.dirty) {
+          detailCol.append(el('div', { class: 'git-banner' },
+            el('div', { class: 'git-banner-head' },
+              el('strong', { style: 'color:var(--warn)' }, t('wfDirtyBanner')),
+              el('button', { type: 'button', class: 'btn primary', onClick: () => commitWorkflowDirty(d.name) }, t('commitSnapshot')),
+            ),
+            hist.working_diff ? renderDiffBox(hist.working_diff) : null,
+          ));
+        }
+        const commits = hist.commits || [];
+        if (!commits.length) {
+          detailCol.append(el('div', { class: 'empty-state' }, el('p', {}, t('noCommits'))));
+        } else {
+          const cList = el('div', { class: 'git-commit-list' });
+          for (const c of commits) {
+            const isSel = state.selectedCommit === c.hash;
+            cList.append(el('div', {
+              class: `git-commit${isSel ? ' active' : ''}`,
+              onClick: () => selectWorkflowCommit(d.name, c.hash),
+            },
+              el('div', { class: 'git-commit-top' },
+                el('span', { class: 'git-hash' }, c.short_hash),
+                el('span', { class: 'git-msg', title: c.message }, c.message),
+                el('button', {
+                  type: 'button',
+                  class: 'btn',
+                  style: 'height:24px;font-size:11px',
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    if (confirm(t('rollbackConfirm', d.name, c.short_hash))) void rollbackWorkflow(d.name, c.hash);
+                  },
+                }, t('rollbackBtn')),
+              ),
+              el('div', { class: 'git-meta' },
+                el('span', {}, c.author),
+                el('span', {}, formatDateTime(c.timestamp)),
+              ),
+            ));
+          }
+          detailCol.append(cList);
+          if (state.selectedCommit && state.selectedDiff) {
+            detailCol.append(renderDiffBox(state.selectedDiff));
+          }
+        }
+      }
+    }
+
+    wrap.append(el('div', { class: 'wf-layout' }, listCol, detailCol));
+    return wrap;
+  }
+
+  const CHANNEL_NAMES = { cloudflare: 'Cloudflare Tunnel', openai: 'OpenAI Tunnel', http: 'Remote HTTP' };
+  const channelName = (channel) => CHANNEL_NAMES[channel] || channel;
+
+  function visibleTunnels() {
+    const tunnels = state.access?.tunnels || state.status?.tunnels || [];
+    const hasCloudflare = tunnels.some(w => w.name === 'cloudflare' && w.configured);
+    return tunnels.filter(w => w.name !== 'http' || (!hasCloudflare && w.configured));
+  }
+
+  function tunnelState(wire) {
+    if (wire.state === 'error') return t('tunError');
+    if (wire.state === 'active') return t('tunActive');
+    return t(wire.configured ? 'tunStopped' : 'tunnelUnconfigured');
+  }
+
+  function accessState(entry) {
+    if (entry.state === 'expired') return t('accessExpired');
+    return t(entry.enabled ? 'accessActive' : 'accessStopped');
+  }
+
+  function durationSelect(remaining, onChange) {
+    const choices = [
+      el('option', { value: '0' }, t('ttlForever')),
+      el('option', { value: '1800' }, t('ttl30m')),
+      el('option', { value: '7200' }, t('ttl2h')),
+      el('option', { value: '86400' }, t('ttl24h')),
+    ];
+    if (remaining > 0) choices.unshift(el('option', { value: '', selected: true, disabled: true }, t('ttlRemain', Math.ceil(remaining / 60))));
+    return el('select', {
+      class: 'select-sm', 'aria-label': 'TTL',
+      onChange: event => onChange(Number(event.target.value)),
+    }, ...choices);
+  }
+
+  function renderBindings(entry) {
+    const callers = (state.access?.entries || []).filter(e => e.kind === 'remote' && e.id !== entry.id);
+    const tunnels = state.access?.tunnels || state.status?.tunnels || [];
+    return el('div', { class: 'bindings' },
+      el('div', { class: 'binding-heading' },
+        el('strong', {}, t('bindingsTitle')),
+        el('button', { type: 'button', class: 'btn ghost', onClick: () => addBindingDialog(entry) }, t('addBinding')),
+      ),
+      ...(entry.bindings || []).map(binding => {
+        const title = binding.label || binding.id;
+        const wire = tunnels.find(w => w.name === binding.channel);
+        const auth = t({ bearer: 'bearer', oauth: 'oauth', openai: 'openaiBinding' }[binding.kind] || binding.kind);
+        return el('div', { class: 'binding-row' },
+          el('div', { class: 'binding-meta' },
+            el('strong', {}, title),
+            el('span', {}, [channelName(binding.channel), auth, accessState(binding), wire && tunnelState(wire)].filter(Boolean).join(' · ')),
+          ),
+          el('div', { class: 'binding-actions' },
+            makeSwitch(binding.enabled, enabled => void toggleAccess({ kind: 'binding', id: binding.id, enabled }), false, title),
+            callers.length ? el('button', { type: 'button', class: 'btn ghost', onClick: () => moveBindingDialog(binding, callers) }, t('moveBinding')) : null,
+            binding.removable ? el('button', {
+              type: 'button', class: 'btn ghost danger',
+              onClick: () => { if (confirm(t('revokeBindingConfirm', title))) void removeAccessEntry('binding', binding.id); },
+            }, t('revokeBinding')) : null,
+          ),
+        );
+      }),
+    );
+  }
+
+  function renderAccessCard(entry, availWorkflows) {
+    const isOn = Boolean(entry.enabled);
+    const curMode = entry.mode || 'workflows';
+    const checkedSet = new Set(entry.workflows || []);
+
+    const ttlSel = durationSelect(entry.ttl_remaining_seconds, ttl =>
+      void toggleAccess({ kind: entry.kind, id: entry.id, ttl_seconds: ttl }),
+    );
+
+    const modes = [
+      { id: 'workflows', label: t('modeWorkflows') },
+      { id: 'read_only', label: t('modeReadOnly') },
+      { id: 'full', label: t('modeFull') },
+    ];
+    const modeSeg = entry.kind === 'client' ? null : el('div', { class: 'mode-seg' },
+      ...modes.map((m) => el('button', {
+        type: 'button',
+        class: `mode-btn${curMode === m.id ? ' active' : ''}`,
+        onClick: () => toggleAccess({ kind: entry.kind, id: entry.id, mode: m.id }),
+      }, m.label)),
+    );
+
+    let flowPicker = null;
+    if (curMode === 'workflows') {
+      const chips = availWorkflows.map((wf) => {
+        const isChecked = checkedSet.has(wf.name);
+        return el('button', {
+          type: 'button',
+          class: `wf-chip${isChecked ? ' checked' : ''}`,
+          title: wf.description || wf.name,
+          onClick: () => {
+            const next = new Set(checkedSet);
+            if (isChecked) next.delete(wf.name); else next.add(wf.name);
+            const payload = { kind: entry.kind, id: entry.id, set_workflows: true, workflows: [...next] };
+            if (entry.kind !== 'client') payload.mode = 'workflows';
+            void toggleAccess(payload);
+          },
+        }, isChecked ? '✓ ' + wf.name : wf.name);
+      });
+      flowPicker = el('div', { class: 'wf-chips' },
+        ...chips, checkedSet.size ? null : el('span', { class: 'muted-text' }, t('noWorkflowsPicked')),
+      );
+    }
+
+    const titleRow = el('div', { class: 'card-tags' },
+      el('span', { class: 'card-title' }, entry.label),
+      entry.channel ? el('span', { class: 'pill' }, entry.channel) : null,
+      entry.auth_label ? el('span', { class: 'pill' }, entry.auth_label) : null,
+    );
+
+    return el('div', { class: `access-card${isOn ? ' on' : ''}` },
+      el('div', { class: 'card-head' },
+        el('div', { style: 'min-width:0' },
+          titleRow,
+          entry.detail ? el('div', { style: 'font-family:var(--mono);font-size:11.5px;color:var(--ink-3);margin-top:3px' }, entry.detail) : null,
+        ),
+        el('div', { style: 'display:flex;align-items:center;gap:8px;flex-shrink:0' },
+          el('span', { class: `pill ${isOn ? 'ok' : ''}` }, accessState(entry)),
+          makeSwitch(isOn, (on) => toggleAccess({
+            kind: entry.kind,
+            id: entry.id,
+            enabled: on,
+          }), !entry.configured && !isOn, entry.label),
+          entry.removable ? el('button', {
+            type: 'button',
+            class: 'icon-btn',
+            'aria-label': t('removeEntryConfirm', entry.label),
+            onClick: () => { if (confirm(t('removeEntryConfirm', entry.label))) void removeAccessEntry(entry.kind, entry.id); },
+          }, '×') : null,
+        ),
+      ),
+      entry.kind === 'remote' ? renderBindings(entry) : null,
+      modeSeg,
+      flowPicker,
+      el('div', { class: 'card-row' },
+        el('span', { style: 'font-size:12px;color:var(--ink-3)' }, 'TTL'),
+        ttlSel,
+      ),
+    );
+  }
+
+  function renderAccess() {
+    const col = el('div', { class: 'access-col' });
+    const snap = state.access || state.status?.access || { entries: [], available_workflows: [], active_external: 0 };
+    const entries = snap.entries || [];
+    const avail = snap.available_workflows || [];
+    const activeN = snap.active_external || 0;
+
+    col.append(el('div', { class: 'access-toolbar' },
+      el('button', { type: 'button', class: 'btn', onClick: addSiteDialog }, t('addSiteBtn')),
+      el('button', { type: 'button', class: 'btn primary', onClick: addCallerDialog }, t('addCaller')),
+      activeN > 0 ? el('button', {
+        type: 'button',
+        class: 'btn stop-btn',
+        onClick: () => { if (confirm(t('disconnectAllConfirm'))) void disconnectAllExternal(); },
+      }, t('disconnectAll')) : null,
+    ));
+
+    col.append(entries.length
+      ? el('div', { class: 'access-grid' }, ...entries.map(e => renderAccessCard(e, avail)))
+      : el('div', { class: 'card' }, el('p', { class: 'card-desc' }, t('accessEmpty'))));
     return col;
   }
 
-  function renderWires() {
-    const col = el('div', { class: 'stream-col' });
-    const st = state.status;
-    if (!st) return col;
-
-    const grid = el('div', { class: 'card-grid' });
-    const rg = st.remote_grants || { openai: {}, http: {}, tokens: [] };
-
-    for (const w of (st.tunnels || [])) {
-      const active = w.state === 'active';
-      const target = w.name === 'openai' ? 'openai' : 'http';
-      const grant = target === 'openai' ? (rg.openai || {}) : (rg.http || {});
-      const ttlSel = el('select', { class: 'select-sm' },
-        el('option', { value: '0' }, t('noTTL')),
-        el('option', { value: '1800' }, '30m'),
-        el('option', { value: '7200' }, '2h'),
-        el('option', { value: '28800' }, '8h'),
-      );
-      const roBox = el('input', { type: 'checkbox', checked: Boolean(grant.read_only) });
-      roBox.addEventListener('change', () => updateRemoteGrant(target, { ...grant, read_only: roBox.checked }));
-
-      grid.append(el('div', { class: 'card' },
-        el('div', { class: 'card-head' },
-          el('span', { class: 'card-title' }, w.name.toUpperCase()),
-          el('span', { class: `pill ${active ? 'ok' : (w.state === 'error' ? 'err' : '')}` }, w.state),
+  function renderTunnel(wire) {
+    const running = wire.state === 'active';
+    const label = channelName(wire.name);
+    const ttl = durationSelect(wire.ttl_remaining_seconds, seconds => {
+      if (running) void toggleAccess({ kind: 'tunnel', id: wire.name, ttl_seconds: seconds });
+    });
+    ttl.disabled = !wire.configured;
+    const keys = {
+      cloudflare: 'http.public_host · cloudflare.tunnel_token',
+      openai: 'openai.tunnel_id · openai.api_key',
+      http: 'http.listen',
+    }[wire.name];
+    return el('div', { class: `access-card${running ? ' on' : ''}${wire.state === 'error' ? ' err' : ''}` },
+      el('div', { class: 'card-head' },
+        el('div', { class: 'card-title' }, label),
+        el('div', { class: 'binding-actions' },
+          el('span', { class: `pill ${running ? 'ok' : ''}` }, tunnelState(wire)),
+          makeSwitch(running, enabled => void toggleAccess({
+            kind: 'tunnel', id: wire.name, enabled,
+            ttl_seconds: enabled && ttl.value !== '' ? Number(ttl.value) : undefined,
+          }), !wire.configured && !running, label),
         ),
-        w.address ? el('div', { class: 'card-row' }, el('span', { style: 'font-family:var(--mono)' }, w.address)) : null,
-        w.last_error ? el('div', { class: 'code-box err-box' }, w.last_error) : null,
-        el('label', { class: 'check-row' }, roBox, t('remoteReadOnly')),
-        el('div', { class: 'card-row' },
-          ttlSel,
-          el('button', {
-            type: 'button',
-            class: active ? 'btn danger-ghost' : 'btn primary',
-            disabled: !w.configured && !active,
-            onClick: () => toggleWire(w.name, !active, Number(ttlSel.value)),
-          }, active ? t('wireDetach') : t('wireAttach')),
+      ),
+      wire.address ? el('code', {}, wire.address) : null,
+      el('p', { class: 'card-desc' }, t(`${wire.name}Config`)),
+      keys ? el('div', { class: 'binding-meta' }, el('span', {}, t('tunnelConfigKey')), el('code', {}, keys)) : null,
+      wire.last_error ? el('div', { class: 'code-box err-box' }, wire.last_error) : null,
+      el('label', { class: 'card-row' }, 'TTL', ttl),
+    );
+  }
+
+  function renderSettings() {
+    const col = el('div', { class: 'access-col' },
+      el('section', { class: 'access-section' },
+        el('div', { class: 'access-section-title' }, t('tunnelHeading')),
+        el('div', { class: 'access-grid' }, ...visibleTunnels().map(renderTunnel)),
+      ),
+    );
+    const instances = state.status?.browser?.instances || [];
+    if (instances.length) {
+      col.append(el('section', { class: 'access-section' },
+        el('div', { class: 'access-section-title' }, t('browsersTitle')),
+        el('div', { class: 'card' },
+          el('div', { class: 'table-wrap' },
+            el('table', { class: 'mini' },
+              el('thead', {}, el('tr', {}, el('th', {}, 'ID'), el('th', {}, 'Browser'), el('th', {}, 'State'), el('th', {}, ''))),
+              el('tbody', {}, ...instances.map((b) => el('tr', {},
+                el('td', { style: 'font-family:var(--mono)' }, b.browser_id),
+                el('td', {}, b.label || b.browser || '—'),
+                el('td', {}, el('span', { class: `pill ${b.connected ? 'ok' : (b.state === 'awaiting_approval' ? 'cloud' : '')}` }, b.state || (b.connected ? t('connected') : 'offline'))),
+                el('td', { style: 'text-align:right' }, b.connected ? null : el('button', { type: 'button', class: 'btn', onClick: () => connectBrowser(b.browser_id) }, t('connectBtn'))),
+              ))),
+            ),
+          ),
         ),
       ));
     }
-    col.append(grid);
-
-    // Named remote tokens table
-    const tokens = rg.tokens || [];
-    const tokCard = el('div', { class: 'card' }, el('div', { class: 'card-title' }, t('tokensTitle')));
-    if (!tokens.length) {
-      tokCard.append(el('p', { class: 'card-desc' }, t('tokensEmpty')));
-    } else {
-      const tbl = el('table', { class: 'mini' },
-        el('thead', {}, el('tr', {}, el('th', {}, 'ID'), el('th', {}, 'Mode'), el('th', {}, 'Tools'))),
-        el('tbody', {}, ...tokens.map((tk) => el('tr', {},
-          el('td', { style: 'font-family:var(--mono)' }, tk.id),
-          el('td', {}, tk.read_only ? t('readOnly') : 'Full'),
-          el('td', { style: 'font-family:var(--mono)' }, (tk.tools || []).join(', ') || '*'),
-        ))),
-      );
-      tokCard.append(el('div', { class: 'table-wrap' }, tbl));
-    }
-    col.append(tokCard);
-
-    // Discovered / connected CDP browsers
-    const bList = st.browser?.instances || [];
-    const bCard = el('div', { class: 'card' }, el('div', { class: 'card-title' }, t('browsersTitle')));
-    if (!bList.length) {
-      bCard.append(el('p', { class: 'card-desc' }, t('browsersEmpty')));
-    } else {
-      for (const b of bList) {
-        const stLabel = b.state || (b.connected ? 'connected' : 'offline');
-        bCard.append(el('div', { class: 'card-row' },
-          el('span', { style: 'font-family:var(--mono)' }, `${b.label || b.browser_id} (${b.browser_id})`),
-          el('div', { style: 'display:flex;gap:8px;align-items:center' },
-            el('span', { class: `pill ${b.connected ? 'ok' : (stLabel === 'awaiting_approval' ? 'cloud' : '')}` }, stLabel),
-            !b.connected ? el('button', {
-              type: 'button',
-              class: 'btn primary',
-              onClick: async () => {
-                try {
-                  await apiPost('/ui/api/browser/connect', { browser_id: b.browser_id });
-                  showToast(`Connected ${b.browser_id}`);
-                  await loadAll();
-                } catch (err) {
-                  showToast(err.message);
-                }
-              },
-            }, 'Connect') : null,
-          ),
-        ));
-      }
-    }
-    col.append(bCard);
-
-    // Web grants summary
-    const wg = st.web_grants || [];
-    const wgCard = el('div', { class: 'card' }, el('div', { class: 'card-title' }, t('webGrantsTitle')));
-    if (!wg.length) {
-      wgCard.append(el('p', { class: 'card-desc' }, t('webGrantsEmpty')));
-    } else {
-      for (const g of wg) {
-        wgCard.append(el('div', { class: 'card-row' },
-          el('span', { style: 'font-family:var(--mono)' }, g.Site),
-          el('div', { style: 'display:flex;gap:6px' },
-            g.Use ? el('span', { class: 'pill ok' }, 'Use') : null,
-            g.Provide ? el('span', { class: 'pill cloud' }, 'Provide') : null,
-          ),
-        ));
-      }
-    }
-    col.append(wgCard);
 
     return col;
   }
@@ -716,8 +1370,9 @@
     renderTopbar();
     const area = $('contentArea');
     area.replaceChildren();
-    if (state.view === 'proposals') area.append(renderProposals());
-    else if (state.view === 'wires') area.append(renderWires());
+    if (state.view === 'workflows') area.append(renderWorkflows());
+    else if (state.view === 'access') area.append(renderAccess());
+    else if (state.view === 'settings') area.append(renderSettings());
     else area.append(renderTimeline(state.events, state.view === 'search'));
   }
 
@@ -726,154 +1381,516 @@
     $('lightbox').classList.remove('hidden');
   }
 
-  async function loadAll() {
-    const [st, sess, props] = await Promise.all([
+  // --- Navigation & Data Actions ---
+
+  async function selectAgent(agentId) {
+    state.view = 'agent';
+    state.agentId = agentId;
+    state.sessionId = null;
+    state.searchQuery = '';
+    $('searchInput').value = '';
+    renderSidebar();
+    const res = await apiGet(`/ui/api/events?agent_id=${encodeURIComponent(agentId)}&limit=250`);
+    state.events = res.events || [];
+    renderContent();
+  }
+
+  async function selectSession(sid) {
+    state.view = 'session';
+    state.sessionId = sid;
+    const s = state.sessions.find((x) => x.id === sid);
+    if (s) state.agentId = s.agent_id;
+    state.searchQuery = '';
+    $('searchInput').value = '';
+    renderSidebar();
+    const res = await apiGet(`/ui/api/events?session_id=${encodeURIComponent(sid)}&limit=400`);
+    state.events = res.events || [];
+    renderContent();
+  }
+
+  async function selectWorkflowsView() {
+    state.view = 'workflows';
+    state.creatingWorkflow = false;
+    renderSidebar();
+    const res = await apiGet('/ui/api/workflows');
+    state.workflows = res.workflows || [];
+    if (!state.selectedWorkflow && state.workflows.length) {
+      state.selectedWorkflow = state.workflows[0].definition?.name || null;
+    }
+    if (state.selectedWorkflow) {
+      await loadWorkflowDetail(state.selectedWorkflow);
+    } else {
+      state.workflowDetail = null;
+      renderContent();
+    }
+  }
+
+  async function selectWorkflow(name) {
+    state.creatingWorkflow = false;
+    state.selectedWorkflow = name;
+    state.selectedCommit = null;
+    state.selectedDiff = '';
+    await loadWorkflowDetail(name);
+  }
+
+  async function loadWorkflowDetail(name) {
+    try {
+      state.workflowDetail = await apiGet(`/ui/api/workflows/detail?name=${encodeURIComponent(name)}&limit=40`);
+    } catch {
+      state.workflowDetail = null;
+    }
+    renderSidebar();
+    renderContent();
+  }
+
+  function startNewWorkflow() {
+    state.creatingWorkflow = true;
+    renderContent();
+  }
+
+  async function saveWorkflow(name, defJSON, script, message) {
+    try {
+      const res = await apiPost('/ui/api/workflows/save', { name, definition_json: defJSON, script, message });
+      state.workflows = res.workflows || state.workflows;
+      state.creatingWorkflow = false;
+      state.selectedWorkflow = name;
+      state.workflowDetail = res.detail || null;
+      showToast(t('toastSaved'));
+      renderSidebar();
+      renderContent();
+    } catch (err) { showToast(err.message); }
+  }
+
+  async function toggleWorkflow(name, enabled) {
+    try {
+      const res = await apiPost('/ui/api/workflows/toggle', { name, enabled });
+      state.workflows = res.workflows || state.workflows;
+      if (state.selectedWorkflow === name && res.detail) state.workflowDetail = res.detail;
+      showToast(t('toastSaved'));
+      renderSidebar();
+      renderContent();
+    } catch (err) { showToast(err.message); }
+  }
+
+  async function deleteWorkflow(name) {
+    try {
+      const res = await apiPost('/ui/api/workflows/delete', { name });
+      state.workflows = res.workflows || [];
+      state.selectedWorkflow = state.workflows[0]?.definition?.name || null;
+      state.workflowDetail = null;
+      if (state.selectedWorkflow) await loadWorkflowDetail(state.selectedWorkflow);
+      else { renderSidebar(); renderContent(); }
+      showToast(t('toastSaved'));
+    } catch (err) { showToast(err.message); }
+  }
+
+  async function selectWorkflowCommit(name, hash) {
+    state.selectedCommit = hash;
+    state.selectedDiff = '';
+    renderContent();
+    try {
+      const res = await apiGet(`/ui/api/workflows/diff?name=${encodeURIComponent(name)}&commit=${encodeURIComponent(hash)}`);
+      state.selectedDiff = res.diff || '(empty diff)';
+      renderContent();
+    } catch (err) { showToast(err.message); }
+  }
+
+  async function rollbackWorkflow(name, commit) {
+    try {
+      const res = await apiPost('/ui/api/workflows/rollback', { name, commit });
+      state.workflows = res.workflows || state.workflows;
+      state.workflowDetail = res.detail || null;
+      state.selectedCommit = null;
+      state.selectedDiff = '';
+      showToast(t('toastSaved'));
+      renderSidebar();
+      renderContent();
+    } catch (err) { showToast(err.message); }
+  }
+
+  async function commitWorkflowDirty(name) {
+    try {
+      const res = await apiPost('/ui/api/workflows/commit', { name, message: '' });
+      state.workflows = res.workflows || state.workflows;
+      state.workflowDetail = res.detail || null;
+      showToast(t('toastSaved'));
+      renderSidebar();
+      renderContent();
+    } catch (err) { showToast(err.message); }
+  }
+
+  async function openWorkflowPath(name, target, reveal) {
+    try {
+      await apiPost('/ui/api/workflows/open', { name, target, reveal });
+      showToast(t('toastOpened'));
+    } catch (err) { showToast(err.message); }
+  }
+
+  async function importWorkflowsFromGit(repoUrl, ref, selected) {
+    state.wfBusy = true;
+    renderContent();
+    try {
+      const res = await apiPost('/ui/api/workflows/import', { repo_url: repoUrl, ref, selected });
+      state.workflows = res.workflows || state.workflows;
+      state.wfPanel = '';
+      state.wfImport = { url: '', ref: '', names: '' };
+      const imported = res.import?.imported || [];
+      if (imported.length) {
+        state.selectedWorkflow = imported[0];
+        await loadWorkflowDetail(state.selectedWorkflow);
+      }
+      showToast(t('toastImported', imported.length, res.import?.skipped?.length || 0));
+    } catch (err) { showToast(err.message); }
+    finally {
+      state.wfBusy = false;
+      renderSidebar();
+      renderContent();
+    }
+  }
+
+  async function toggleWorkflowSyncPanel() {
+    if (state.wfPanel === 'sync') {
+      state.wfPanel = '';
+      renderContent();
+      return;
+    }
+    state.wfPanel = 'sync';
+    renderContent();
+    try {
+      state.wfRemote = await apiGet('/ui/api/workflows/remote');
+      renderContent();
+    } catch (err) { showToast(err.message); }
+  }
+
+  async function syncWorkflowRemote(action, remoteUrl) {
+    state.wfBusy = true;
+    renderContent();
+    try {
+      const res = await apiPost('/ui/api/workflows/sync', { action, remote_url: remoteUrl });
+      state.wfRemote = res.remote || state.wfRemote;
+      if (action === 'set_remote') state.wfRemoteDraft = null;
+      if (res.workflows) state.workflows = res.workflows;
+      if (action === 'pull') {
+        const names = state.workflows.map(item => item.definition?.name).filter(Boolean);
+        if (!names.includes(state.selectedWorkflow)) state.selectedWorkflow = names[0] || null;
+        if (state.selectedWorkflow) await loadWorkflowDetail(state.selectedWorkflow);
+        else state.workflowDetail = null;
+      }
+      showToast(t('toastSynced'));
+    } catch (err) { showToast(err.message); }
+    finally {
+      state.wfBusy = false;
+      renderSidebar();
+      renderContent();
+    }
+  }
+
+  async function selectAccessView(view = 'access') {
+    state.view = view;
+    renderSidebar();
+    renderContent();
+    const revision = state.accessRevision;
+    try {
+      const [st, acc] = await Promise.all([apiGet('/ui/api/status'), apiGet('/ui/api/access')]);
+      state.status = st;
+      if (!state.accessBusy && revision === state.accessRevision) state.access = acc;
+      renderSidebar();
+      renderSovereignBar();
+      if (state.view === view) renderContent();
+    } catch (err) { showToast(err.message); }
+  }
+
+  async function changeAccess(path, body, raiseError = false) {
+    if (state.accessBusy) return null;
+    state.accessBusy = true;
+    state.accessRevision++;
+    try {
+      const res = await apiPost(`/ui/api/access/${path}`, body);
+      state.access = res.access;
+      showToast(t('toastSaved'));
+      return res;
+    } catch (err) {
+      if (raiseError) throw err;
+      showToast(err.message);
+      return null;
+    } finally {
+      state.accessBusy = false;
+      state.accessRevision++;
+      renderSidebar();
+      renderSovereignBar();
+      if (state.view === 'access' || state.view === 'settings') renderContent();
+    }
+  }
+
+  const toggleAccess = (update) => changeAccess('set', update);
+  const removeAccessEntry = (kind, id) => changeAccess('remove', { kind, id });
+  const disconnectAllExternal = () => changeAccess('disconnect_all', {});
+
+  function showLocalDialog(title, content, actions, closeLabel = t('cancel')) {
+    const dialog = el('dialog', { class: 'local-dialog', 'aria-label': title },
+      el('header', { class: 'card-title' }, title),
+      content,
+    );
+    const buttons = el('div', { class: 'dialog-actions' }, ...actions,
+      el('button', { type: 'button', class: 'btn', onClick: () => dialog.close() }, closeLabel),
+    );
+    (content instanceof HTMLFormElement ? content : dialog).append(buttons);
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+    return dialog;
+  }
+
+  const dialogField = (label, control) => el('label', { class: 'dialog-field' }, el('span', {}, label), control);
+  const dialogInput = (name, options = {}) => el('input', {
+    class: 'input-sm', type: 'text', name, autocomplete: 'off', spellcheck: 'false', ...options,
+  });
+
+  function accessForm(title, fields, submit) {
+    const error = el('p', { class: 'dialog-error', role: 'alert', hidden: true });
+    const form = el('form', { class: 'dialog-fields' }, ...fields, error);
+    const save = el('button', { type: 'submit', class: 'btn primary' }, t('save'));
+    const dialog = showLocalDialog(title, form, [save]);
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      save.disabled = true;
+      error.hidden = true;
+      try {
+        const result = await submit(new FormData(form));
+        if (result) {
+          dialog.close();
+          if (result.token) showIssuedToken(result.token);
+        }
+      } catch (err) {
+        error.textContent = err.message;
+        error.hidden = false;
+      } finally {
+        save.disabled = false;
+      }
+    });
+  }
+
+  function showIssuedToken(token) {
+    const input = dialogInput('issued-token', { value: token, readonly: true });
+    const copy = el('button', { type: 'button', class: 'btn primary', onClick: async () => {
+      try {
+        await navigator.clipboard.writeText(input.value);
+        showToast(t('tokenCopied'));
+      } catch {
+        input.select();
+      }
+    } }, t('copyToken'));
+    showLocalDialog(t('tokenIssued'),
+      el('div', { class: 'dialog-fields' }, el('p', { class: 'card-desc' }, t('tokenHint')), input),
+      [copy], t('save'),
+    );
+    input.select();
+  }
+
+  function addCallerDialog() {
+    accessForm(t('addCaller'), [
+      dialogField(t('callerID'), dialogInput('id', { required: true, placeholder: 'research' })),
+      dialogField(t('callerLabel'), dialogInput('label', { placeholder: 'Research' })),
+    ], data => changeAccess('caller/add', { id: data.get('id').trim(), label: data.get('label').trim() }, true));
+  }
+
+  function addSiteDialog() {
+    accessForm(t('addSiteBtn'), [
+      dialogField(t('addSiteBtn'), dialogInput('site', { required: true, placeholder: t('addSitePlaceholder') })),
+    ], data => changeAccess('web/add', { site: data.get('site').trim(), workflows: [] }, true));
+  }
+
+  function addBindingDialog(caller) {
+    const kind = el('select', { name: 'kind', class: 'select-sm' },
+      ...['bearer', 'oauth', 'openai'].map(value =>
+        el('option', { value }, t(value === 'openai' ? 'openaiBinding' : value)),
+      ),
+    );
+    const channel = el('select', { name: 'channel', class: 'select-sm' },
+      ...['cloudflare', 'http'].map(value => el('option', { value }, channelName(value))),
+    );
+    const channelField = dialogField(t('channel'), channel);
+    const subject = dialogInput('subject');
+    const subjectField = dialogField('', subject);
+    const paint = () => {
+      const openai = kind.value === 'openai';
+      channelField.hidden = openai;
+      subjectField.hidden = openai;
+      subject.required = kind.value === 'oauth';
+      subjectField.firstElementChild.textContent = t(kind.value === 'oauth' ? 'oauthClientID' : 'bindingName');
+    };
+    kind.addEventListener('change', () => { subject.value = ''; paint(); });
+    paint();
+    accessForm(`${t('addBinding')} · ${caller.label}`, [dialogField(t('bindingKind'), kind), channelField, subjectField], data =>
+      changeAccess('binding/add', {
+        caller_id: caller.id,
+        kind: kind.value,
+        subject: kind.value === 'openai' ? undefined : data.get('subject').trim(),
+        channel: kind.value === 'openai' ? 'openai' : channel.value,
+      }, true),
+    );
+  }
+
+  function moveBindingDialog(binding, callers) {
+    const options = callers.map(caller => el('option', { value: caller.id }, caller.label));
+    accessForm(t('moveBinding'), [
+      dialogField(t('callerID'), el('select', { name: 'caller_id', class: 'select-sm' }, ...options)),
+    ], data => changeAccess('set', { kind: 'binding', id: binding.id, caller_id: data.get('caller_id') }, true));
+  }
+
+  async function connectBrowser(browserId) {
+    try {
+      await apiPost('/ui/api/browser/connect', { browser_id: browserId });
+      state.status = await apiGet('/ui/api/status');
+      renderSovereignBar();
+      renderContent();
+    } catch (err) { showToast(err.message); }
+  }
+
+  async function openSessionPath(path, reveal) {
+    try {
+      await apiPost('/ui/api/sessions/open', { path, reveal });
+      showToast(t('toastOpened'));
+    } catch (err) { showToast(err.message); }
+  }
+
+  async function renameSession(s) {
+    const next = prompt(t('renamePrompt'), sessionDisplayTitle(s));
+    if (!next || !next.trim()) return;
+    try {
+      const res = await apiPost('/ui/api/sessions/rename', { session_id: s.id, title: next.trim() });
+      upsertSession(res.session);
+      renderSidebar();
+      renderContent();
+    } catch (err) { showToast(err.message); }
+  }
+
+  async function cleanAgentFinished(agentId) {
+    if (!confirm(t('cleanFinishedConfirm', agentId))) return;
+    try {
+      const res = await apiPost('/ui/api/sessions/clean_done', { agent_id: agentId });
+      showToast(t('toastDeleted', res.deleted?.sessions ?? 0, res.deleted?.events ?? 0));
+      await refreshAll();
+    } catch (err) { showToast(err.message); }
+  }
+
+  async function kickSession(sid) {
+    if (!confirm(t('kickConfirm'))) return;
+    try {
+      await apiPost('/ui/api/sessions/kick', { session_id: sid });
+      showToast(t('toastKicked'));
+      await refreshAll();
+    } catch (err) { showToast(err.message); }
+  }
+
+  async function deleteAudit(req) {
+    try {
+      const res = await apiPost('/ui/api/audit/delete', req);
+      showToast(t('toastDeleted', res.deleted?.sessions ?? 0, res.deleted?.events ?? 0));
+      const [sessRes, st] = await Promise.all([apiGet('/ui/api/sessions?limit=200'), apiGet('/ui/api/status')]);
+      state.sessions = sessRes.sessions || [];
+      state.status = st;
+      if (state.view === 'session' && !state.sessions.some((s) => s.id === state.sessionId)) {
+        const folders = realAgentFolders();
+        if (folders.length) await selectAgent(folders[0].agentId);
+        else await selectWorkflowsView();
+        return;
+      }
+      if (state.view === 'agent' && !state.sessions.some((s) => s.agent_id === state.agentId)) {
+        const folders = realAgentFolders();
+        if (folders.length) await selectAgent(folders[0].agentId);
+        else await selectWorkflowsView();
+        return;
+      }
+      renderSidebar();
+      renderContent();
+    } catch (err) { showToast(err.message); }
+  }
+
+  function upsertSession(sess) {
+    if (!sess || !sess.id) return;
+    const idx = state.sessions.findIndex((s) => s.id === sess.id);
+    if (idx >= 0) state.sessions[idx] = sess;
+    else state.sessions.unshift(sess);
+  }
+
+  function upsertEvent(ev) {
+    if (!ev || !ev.id) return;
+    if (state.view === 'session' && ev.session_id !== state.sessionId) return;
+    if (state.view === 'agent' && ev.agent_id !== state.agentId) return;
+    if (state.view !== 'session' && state.view !== 'agent') return;
+    const idx = state.events.findIndex((x) => x.id === ev.id);
+    if (idx >= 0) state.events[idx] = ev;
+    else state.events.push(ev);
+  }
+
+  async function refreshAll() {
+    const accessRevision = state.accessRevision;
+    const [st, sessRes, wfRes, accRes] = await Promise.all([
       apiGet('/ui/api/status'),
-      apiGet('/ui/api/sessions?limit=150'),
-      apiGet('/ui/api/proposals'),
+      apiGet('/ui/api/sessions?limit=200'),
+      apiGet('/ui/api/workflows'),
+      apiGet('/ui/api/access'),
     ]);
     state.status = st;
-    state.sessions = sess.sessions || [];
-    state.proposals = props.proposals || [];
-    if (state.view === 'session' && state.sessionId && !state.sessions.some((s) => s.id === state.sessionId)) {
-      state.view = 'all';
-      state.sessionId = null;
+    state.sessions = sessRes.sessions || [];
+    state.workflows = wfRes.workflows || [];
+    if (!state.accessBusy && accessRevision === state.accessRevision) state.access = accRes;
+
+    // Initial landing: jump straight to the most recently active real Agent (or Workflows if empty).
+    if (!state.view) {
+      const folders = realAgentFolders();
+      if (folders.length > 0) {
+        state.view = 'agent';
+        state.agentId = folders[0].agentId;
+      } else {
+        state.view = 'workflows';
+      }
     }
-    await loadCurrentViewEvents();
+
+    if (state.view === 'agent' && state.agentId) {
+      const ev = await apiGet(`/ui/api/events?agent_id=${encodeURIComponent(state.agentId)}&limit=250`);
+      state.events = ev.events || [];
+    } else if (state.view === 'session' && state.sessionId) {
+      const ev = await apiGet(`/ui/api/events?session_id=${encodeURIComponent(state.sessionId)}&limit=400`);
+      state.events = ev.events || [];
+    } else if (state.view === 'workflows') {
+      if (!state.selectedWorkflow && state.workflows.length) state.selectedWorkflow = state.workflows[0].definition?.name || null;
+      if (state.selectedWorkflow) {
+        try { state.workflowDetail = await apiGet(`/ui/api/workflows/detail?name=${encodeURIComponent(state.selectedWorkflow)}&limit=40`); } catch { state.workflowDetail = null; }
+      }
+    }
     renderSidebar();
     renderSovereignBar();
     renderContent();
   }
 
-  async function deleteAudit(payload) {
-    try {
-      const res = await apiPost('/ui/api/audit/delete', payload);
-      const del = res.deleted || {};
-      showToast(t('toastDeleted', del.sessions || 0, del.events || 0));
-      await loadAll();
-    } catch (err) {
-      showToast(err.message);
-    }
-  }
-
-  async function loadCurrentViewEvents() {
-    if (state.view === 'all') {
-      const data = await apiGet('/ui/api/events?limit=200');
-      state.events = data.events || [];
-    } else if (state.view === 'session' && state.sessionId) {
-      const data = await apiGet(`/ui/api/events?session_id=${encodeURIComponent(state.sessionId)}&limit=400`);
-      state.events = data.events || [];
-    } else if (state.view === 'search' && state.searchQuery) {
-      const data = await apiGet(`/ui/api/search?q=${encodeURIComponent(state.searchQuery)}&limit=100`);
-      state.events = data.events || [];
-    }
-  }
-
-  async function selectView(v) {
-    state.view = v;
-    if (v !== 'session') state.sessionId = null;
-    if (v !== 'search') { state.searchQuery = ''; $('searchInput').value = ''; }
-    await loadCurrentViewEvents();
-    renderSidebar();
-    renderContent();
-  }
-
-  async function selectSession(id) {
-    state.view = 'session';
-    state.sessionId = id;
-    state.searchQuery = '';
-    $('searchInput').value = '';
-    await loadCurrentViewEvents();
-    renderSidebar();
-    renderContent();
-  }
-
-  async function toggleWire(name, up, ttlSeconds) {
-    try {
-      const path = up ? '/ui/api/tunnels/up' : '/ui/api/tunnels/down';
-      const body = up ? { name, ttl_seconds: ttlSeconds || 0 } : { name };
-      const res = await apiPost(path, body);
-      if (state.status) state.status.tunnels = res.tunnels;
-      renderSidebar();
-      renderSovereignBar();
-      if (state.view === 'wires') renderContent();
-      showToast(`${name}: ${up ? 'active' : 'stopped'}`);
-    } catch (err) {
-      showToast(err.message);
-    }
-  }
-
-  async function updateRemoteGrant(target, grant) {
-    try {
-      const res = await apiPost('/ui/api/remote-grants', { target, grant });
-      if (state.status) state.status.remote_grants = res.remote_grants;
-      renderContent();
-      showToast('Saved');
-    } catch (err) {
-      showToast(err.message);
-    }
-  }
-
-  async function decideProposal(action, name) {
-    try {
-      const res = await apiPost(`/ui/api/proposals/${action}`, { name });
-      state.proposals = res.proposals || [];
-      renderSidebar();
-      renderContent();
-      showToast(action === 'approve' ? t('toastApproved') : t('toastRejected'));
-    } catch (err) {
-      showToast(err.message);
-    }
-  }
-
-  function upsertSession(sess) {
-    if (!sess) return;
-    const idx = state.sessions.findIndex((s) => s.id === sess.id);
-    if (idx >= 0) state.sessions[idx] = sess;
-    else state.sessions.unshift(sess);
-    state.sessions.sort((a, b) => (b.last_seen_at || 0) - (a.last_seen_at || 0));
-  }
-
-  function upsertEvent(ev) {
-    if (!ev) return;
-    if (state.view === 'session' && ev.session_id !== state.sessionId) return;
-    if (state.view !== 'all' && state.view !== 'session') return;
-    const idx = state.events.findIndex((e) => e.id === ev.id);
-    if (idx >= 0) state.events[idx] = ev;
-    else state.events.push(ev);
-    if (state.events.length > 500) state.events.shift();
-  }
-
   function connectSSE() {
     const es = new EventSource('/ui/api/stream');
     const dot = $('sseDot');
-    es.onopen = () => { dot.textContent = 'LIVE'; dot.classList.remove('off'); };
-    es.onerror = () => { dot.textContent = 'RECONNECT'; dot.classList.add('off'); };
-    const handle = (e) => {
+    es.onopen = () => { dot.classList.remove('off'); dot.textContent = 'LIVE'; };
+    es.onerror = () => { dot.classList.add('off'); dot.textContent = 'WAIT'; };
+    es.addEventListener('event', (msg) => {
       try {
-        const pkt = JSON.parse(e.data);
+        const pkt = JSON.parse(msg.data);
         if (pkt.session) upsertSession(pkt.session);
-        if (pkt.event) {
-          upsertEvent(pkt.event);
-          if (pkt.event.kind === 'proposal') {
-            apiGet('/ui/api/proposals').then((d) => { state.proposals = d.proposals || []; renderSidebar(); }).catch(() => {});
-          }
-        }
+        if (pkt.event) upsertEvent(pkt.event);
         renderSidebar();
-        if (state.view === 'all' || state.view === 'session') {
-          const area = $('contentArea');
-          const nearBottom = area.scrollHeight - area.scrollTop - area.clientHeight < 90;
-          renderContent();
-          if (nearBottom) area.scrollTop = area.scrollHeight;
-        }
+        if (state.view === 'agent' || state.view === 'session') renderContent();
       } catch { /* ignore */ }
-    };
-    es.addEventListener('event', handle);
-    es.addEventListener('session', handle);
-    es.addEventListener('refresh', () => { void loadAll(); });
+    });
+    es.addEventListener('session', (msg) => {
+      try {
+        const pkt = JSON.parse(msg.data);
+        if (pkt.session) upsertSession(pkt.session);
+        renderSidebar();
+        if (state.view === 'session' && pkt.session?.id === state.sessionId) renderContent();
+      } catch { /* ignore */ }
+    });
   }
 
-  // Wire UI bindings
+  // --- Wire UI controls ---
+
   $('langBtn').addEventListener('click', () => {
     lang = lang === 'zh' ? 'en' : 'zh';
     localStorage.setItem('lrmcp_ui_lang', lang);
@@ -886,49 +1903,44 @@
     localStorage.setItem('lrmcp_ui_theme', theme);
     applyThemeAndLang();
   });
-  $('refreshBtn').addEventListener('click', () => void loadAll());
+  for (const btn of document.querySelectorAll('.nav-item')) {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.view === 'workflows') void selectWorkflowsView();
+      else if (btn.dataset.view === 'access') void selectAccessView();
+      else if (btn.dataset.view === 'settings') void selectAccessView('settings');
+    });
+  }
   $('stopDesktopBtn').addEventListener('click', async () => {
-    await apiPost('/ui/api/desktop/stop', {});
-    showToast(t('toastDesktopStopped'));
-    await loadAll();
-  });
-  $('kickBtn').addEventListener('click', async () => {
-    if (!state.sessionId || !confirm(t('kickConfirm'))) return;
-    await apiPost('/ui/api/sessions/kick', { session_id: state.sessionId });
-    showToast(t('toastKicked'));
-    await loadAll();
+    try {
+      await apiPost('/ui/api/desktop/stop', {});
+      showToast(t('toastDesktopStopped'));
+      state.status = await apiGet('/ui/api/status');
+      renderSovereignBar();
+    } catch (err) { showToast(err.message); }
   });
   $('lightbox').addEventListener('click', () => $('lightbox').classList.add('hidden'));
-
-  for (const btn of document.querySelectorAll('.nav-item')) {
-    btn.addEventListener('click', () => void selectView(btn.dataset.view));
-  }
 
   let searchTimer = null;
   $('searchInput').addEventListener('input', (e) => {
     const q = e.target.value.trim();
     clearTimeout(searchTimer);
+    if (!q) {
+      const folders = realAgentFolders();
+      if (folders.length) void selectAgent(folders[0].agentId);
+      else void selectWorkflowsView();
+      return;
+    }
     searchTimer = setTimeout(async () => {
-      if (!q) {
-        if (state.view === 'search') await selectView('all');
-        return;
-      }
       state.view = 'search';
       state.searchQuery = q;
-      await loadCurrentViewEvents();
       renderSidebar();
+      const res = await apiGet(`/ui/api/search?q=${encodeURIComponent(q)}&limit=80`);
+      state.events = res.events || [];
       renderContent();
-    }, 150);
+    }, 180);
   });
 
   applyThemeAndLang();
-  void loadAll();
+  void refreshAll();
   connectSSE();
-  setInterval(() => {
-    apiGet('/ui/api/status').then((st) => {
-      state.status = st;
-      renderSidebar();
-      renderSovereignBar();
-    }).catch(() => {});
-  }, 5000);
 })();

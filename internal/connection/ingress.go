@@ -67,8 +67,9 @@ func newIngressManager(rootCtx context.Context, cfg *config.Config, host *runtim
 		},
 		runOpenAI: func(ctx context.Context, c *config.Config, h *runtimehost.Host) error {
 			return openaitunnel.Run(ctx, h.RemoteServer("openai"), openaitunnel.Config{
-				TunnelID: c.OpenAI.TunnelID,
-				APIKey:   c.OpenAI.APIKey,
+				TunnelID:  c.OpenAI.TunnelID,
+				APIKey:    c.OpenAI.APIKey,
+				Authorize: h.AuthorizeRemote,
 			})
 		},
 		runCloudflare: func(ctx context.Context, c *config.Config, out io.Writer) error {
@@ -111,7 +112,7 @@ func (m *IngressManager) httpConfigured() bool {
 	if cfg.OAuth != nil {
 		return cfg.OAuth.OwnerToken != "" && len(cfg.OAuth.Clients) > 0
 	}
-	return len(cfg.BearerToken) >= 32 || len(cfg.RemoteTokens) > 0
+	return true
 }
 
 // Status returns a deterministic snapshot of all remote wires.
@@ -232,6 +233,7 @@ func (m *IngressManager) startHTTP(ttl time.Duration, explicit bool) ([]runtimeh
 	if err != nil {
 		return nil, err
 	}
+	httpCfg.Authorize = m.host.AuthorizeRemote
 	srv, err := transport.NewHTTP(m.host.RemoteServer("http"), httpCfg)
 	if err != nil {
 		return nil, err

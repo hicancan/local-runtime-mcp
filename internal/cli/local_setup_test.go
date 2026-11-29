@@ -32,7 +32,14 @@ func TestLocalAndClientSetupPersistWithoutRotatingOrLeaking(t *testing.T) {
 	if strings.Contains(out.String(), stored.Local.Token) {
 		t.Fatal("setup local leaked local token to stdout")
 	}
-	// Running setup local again keeps the existing token.
+	if stored.Workflows.Directory != config.DefaultWorkflowDirectory {
+		t.Fatalf("fresh setup local did not configure an adjacent workflow directory: %q", stored.Workflows.Directory)
+	}
+	stored.Workflows.Directory = ""
+	if _, err := config.Save(path, stored); err != nil {
+		t.Fatal(err)
+	}
+	// Re-running setup keeps the existing token and workflow setting.
 	out.Reset()
 	if err := run(context.Background(), []string{"setup", "local"}, strings.NewReader(""), &out, &errBuf, executable); err != nil {
 		t.Fatal(err)
@@ -40,6 +47,9 @@ func TestLocalAndClientSetupPersistWithoutRotatingOrLeaking(t *testing.T) {
 	again, _ := config.Load(path)
 	if again.Local.Token != stored.Local.Token {
 		t.Fatal("setup local silently rotated token")
+	}
+	if again.Workflows.Directory != "" {
+		t.Fatal("setup local re-enabled a disabled workflow directory")
 	}
 
 	invoke := func(args ...string) map[string]any {

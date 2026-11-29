@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/hicancan/local-runtime-mcp/internal/audit"
 	"github.com/hicancan/local-runtime-mcp/internal/capability"
@@ -24,60 +23,46 @@ import (
 // or admin API takes effect at once and is written back into that file, touching
 // nothing else in it (environment overrides and secrets never leave memory).
 type grantStore struct {
-	mu             sync.RWMutex
-	bySite         map[string]config.WebGrant
-	remote         config.RemoteGrants
-	path           string
-	registry       *capability.Registry
-	machine        *machineTools
-	controller     computer.Controller
-	audit          *audit.Store
-	tunnels        TunnelController
-	uiBootstrap    func() (string, error)
-	onRemoteChange func(target string, grant config.RemoteGrant)
+	mu                 sync.RWMutex
+	bySite             map[string]config.WebGrant
+	remote             config.RemoteGrants
+	clients            []config.ClientGrant
+	path               string
+	registry           *capability.Registry
+	machine            *machineTools
+	controller         computer.Controller
+	audit              *audit.Store
+	tunnels            TunnelController
+	uiBootstrap        func() (string, error)
+	httpChannel        string
+	publicBearerDigest string
+	oauthClients       map[string]struct{}
 }
 
 func newGrantStore(
 	grants []config.WebGrant,
 	remote config.RemoteGrants,
+	clients []config.ClientGrant,
 	path string,
 	registry *capability.Registry,
 	machine *machineTools,
 	controller computer.Controller,
 	auditStore *audit.Store,
-	onRemoteChange func(target string, grant config.RemoteGrant),
 ) *grantStore {
 	store := &grantStore{
-		bySite:         map[string]config.WebGrant{},
-		remote:         cloneRemoteGrants(remote),
-		path:           path,
-		registry:       registry,
-		machine:        machine,
-		controller:     controller,
-		audit:          auditStore,
-		onRemoteChange: onRemoteChange,
+		bySite:     map[string]config.WebGrant{},
+		remote:     cloneRemoteGrants(remote),
+		clients:    append([]config.ClientGrant(nil), clients...),
+		path:       path,
+		registry:   registry,
+		machine:    machine,
+		controller: controller,
+		audit:      auditStore,
 	}
 	for _, g := range grants {
 		store.bySite[g.Site] = g
 	}
 	return store
-}
-
-func cloneRemoteGrants(r config.RemoteGrants) config.RemoteGrants {
-	tokens := make([]config.RemoteToken, len(r.Tokens))
-	for i, tok := range r.Tokens {
-		tokens[i] = config.RemoteToken{
-			ID:       tok.ID,
-			Token:    tok.Token,
-			ReadOnly: tok.ReadOnly,
-			Tools:    append([]string(nil), tok.Tools...),
-		}
-	}
-	return config.RemoteGrants{
-		OpenAI: config.RemoteGrant{ReadOnly: r.OpenAI.ReadOnly, Tools: append([]string(nil), r.OpenAI.Tools...)},
-		HTTP:   config.RemoteGrant{ReadOnly: r.HTTP.ReadOnly, Tools: append([]string(nil), r.HTTP.Tools...)},
-		Tokens: tokens,
-	}
 }
 
 func (s *grantStore) setTunnels(ctrl TunnelController) {
@@ -148,9 +133,13 @@ func (s *grantStore) check(g config.WebGrant, providers providerLookup) error {
 		}
 	}
 	for _, name := range g.Tools {
-		if _, ok := s.machine.find(name); !ok {
-			return fmt.Errorf("machine tool %q is not offered", name)
+		if _, ok := s.machine.find(name); ok {
+			continue
 		}
+		if d, ok := definitions[name]; ok && !d.IsTabScoped() && !d.IsLocalOnly() {
+			continue
+		}
+		return fmt.Errorf("machine tool %q is not offered", name)
 	}
 	return nil
 }
@@ -252,62 +241,40 @@ func (s *grantStore) set(g config.WebGrant) error {
 	return nil
 }
 
-// setRemote updates one remote wire's grant ("openai" or "http"), persists it,
-// and live-updates that wire's MCP tool filter.
 func (s *grantStore) setRemote(target string, g config.RemoteGrant) error {
-	if target != "openai" && target != "http" {
-		return fmt.Errorf("unknown remote grant target %q; choose openai or http", target)
-	}
-	g.Tools = append([]string(nil), g.Tools...)
+	g.Mode = g.EffectiveMode()
+	g.Tools = slices.Clone(g.Tools)
 	slices.Sort(g.Tools)
 	g.Tools = slices.Compact(g.Tools)
 	if err := s.checkRemote(g); err != nil {
 		return err
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	next := cloneRemoteGrants(s.remote)
-	if target == "openai" {
-		next.OpenAI = g
-	} else {
-		next.HTTP = g
+	idx := callerIndex(next, target)
+	if idx < 0 {
+		return fmt.Errorf("unknown remote caller %q", target)
 	}
-	if s.path != "" {
-		raw, err := config.Load(s.path)
-		if err != nil {
-			s.mu.Unlock()
-			return err
-		}
-		raw.Grants.Remote.OpenAI = next.OpenAI
-		raw.Grants.Remote.HTTP = next.HTTP
-		if _, err := config.Save(s.path, raw); err != nil {
-			s.mu.Unlock()
-			return fmt.Errorf("save remote grants: %w", err)
-		}
+	g.ExpiresAt = next.Callers[idx].ExpiresAt
+	next.Callers[idx].RemoteGrant = g
+	if err := s.saveRemoteLocked(next); err != nil {
+		return err
 	}
-	s.remote = next
-	notify := s.onRemoteChange
-	s.mu.Unlock()
-	if notify != nil {
-		notify(target, g)
-	}
-	s.audit.RecordSystem("system", fmt.Sprintf("Updated %s remote grant (read_only=%t)", target, g.ReadOnly), map[string]any{"target": target, "grant": g})
+	s.audit.RecordSystem("access", "Updated remote caller "+target, nil)
 	return nil
 }
 
-// view is what the panel shows: every grant, the catalog grants choose from,
-// live remote wires, desktop lock state, and the site of the page it is open on.
+// view supplies the browser extension's current-site controls and local status.
 func (s *grantStore) view(origin string) map[string]any {
 	site, _ := config.SiteOf(origin)
 	s.mu.RLock()
 	ctrl := s.tunnels
-	remote := cloneRemoteGrants(s.remote)
 	hasUI := s.uiBootstrap != nil
 	s.mu.RUnlock()
 
-	tunnels := []TunnelStatus{}
 	attached := 0
 	if ctrl != nil {
-		tunnels = ctrl.Status()
 		attached = ctrl.AttachedClients()
 	}
 	desktopOwned := false
@@ -317,13 +284,10 @@ func (s *grantStore) view(origin string) map[string]any {
 		}
 	}
 	return map[string]any{
-		"site":         site,
-		"grants":       s.all(),
-		"pageTools":    s.registry.List(),
-		"machine":      s.machine.list(),
-		"proposals":    s.registry.Proposals(),
-		"tunnels":      tunnels,
-		"remoteGrants": remote,
+		"site":      site,
+		"grants":    s.all(),
+		"pageTools": s.registry.List(),
+		"machine":   s.machine.list(),
 		"runtime": map[string]any{
 			"attached_clients": attached,
 			"desktop_owned":    desktopOwned,
@@ -346,70 +310,33 @@ func (s *grantStore) handle(method, origin string, body json.RawMessage) (any, e
 			return nil, err
 		}
 		return map[string]any{"url": url}, nil
-	case "approve", "reject":
-		var name string
-		if json.Unmarshal(body, &name) != nil {
-			return nil, errors.New("invalid proposal name")
+	case "set_access":
+		var upd AccessUpdate
+		if err := json.Unmarshal(body, &upd); err != nil {
+			return nil, errors.New("invalid access update")
 		}
-		// Only the owner, through the extension's credential, reaches this; the AI that proposed cannot approve.
-		act := s.registry.Approve
-		if method == "reject" {
-			act = s.registry.Reject
+		if upd.Kind != "web" {
+			return nil, errors.New("use Studio to manage remote or application access")
 		}
-		if err := act(name); err != nil {
+		if _, err := s.setAccess(upd); err != nil {
 			return nil, err
 		}
-		s.audit.RecordSystem("proposal", fmt.Sprintf("Owner %sd page tool %s", method, name), map[string]any{"name": name, "decision": method})
+	case "remove_site":
+		var req struct {
+			Site string `json:"site"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil || req.Site == "" {
+			return nil, errors.New("site is required")
+		}
+		if _, err := s.removeWebSite(req.Site); err != nil {
+			return nil, err
+		}
 	case "set":
 		var g config.WebGrant
 		if err := json.Unmarshal(body, &g); err != nil {
 			return nil, errors.New("invalid grant")
 		}
 		if err := s.set(g); err != nil {
-			return nil, err
-		}
-	case "tunnel_up":
-		var req struct {
-			Name       string `json:"name"`
-			TTLSeconds int    `json:"ttl_seconds"`
-		}
-		if err := json.Unmarshal(body, &req); err != nil || req.Name == "" || req.TTLSeconds < 0 {
-			return nil, errors.New("invalid tunnel_up request")
-		}
-		s.mu.RLock()
-		ctrl := s.tunnels
-		s.mu.RUnlock()
-		if ctrl == nil {
-			return nil, errors.New("remote tunnel control is unavailable in this mode")
-		}
-		if _, err := ctrl.Up(req.Name, time.Duration(req.TTLSeconds)*time.Second); err != nil {
-			return nil, err
-		}
-	case "tunnel_down":
-		var req struct {
-			Name string `json:"name"`
-		}
-		if err := json.Unmarshal(body, &req); err != nil || req.Name == "" {
-			return nil, errors.New("invalid tunnel_down request")
-		}
-		s.mu.RLock()
-		ctrl := s.tunnels
-		s.mu.RUnlock()
-		if ctrl == nil {
-			return nil, errors.New("remote tunnel control is unavailable in this mode")
-		}
-		if _, err := ctrl.Down(req.Name); err != nil {
-			return nil, err
-		}
-	case "set_remote_grant":
-		var req struct {
-			Target string             `json:"target"`
-			Grant  config.RemoteGrant `json:"grant"`
-		}
-		if err := json.Unmarshal(body, &req); err != nil {
-			return nil, errors.New("invalid remote grant request")
-		}
-		if err := s.setRemote(req.Target, req.Grant); err != nil {
 			return nil, err
 		}
 	case "stop_desktop":

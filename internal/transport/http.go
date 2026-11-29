@@ -26,11 +26,28 @@ const InternalTokenHeader = "X-Local-Runtime-MCP-Internal-Token"
 // RemoteTokenAuth describes one explicitly configured named Bearer token on the
 // public HTTP / Cloudflare MCP wire with optional per-token tool restrictions.
 type RemoteTokenAuth struct {
-	ID       string
-	Token    string
-	ReadOnly bool
-	Tools    []string
+	ID        string
+	Token     string
+	Disabled  bool
+	ReadOnly  bool
+	Tools     []string
+	ExpiresAt int64
 }
+
+type RemoteIdentity struct {
+	Kind     string
+	Subject  string
+	Channel  string
+	IssuedAt time.Time
+}
+
+type RemoteAuthorization struct {
+	CallerID string
+	ReadOnly bool
+	Policy   audit.ToolPolicy
+}
+
+type RemoteAuthorizer func(RemoteIdentity) (RemoteAuthorization, bool)
 
 type HTTPConfig struct {
 	Listen        string
@@ -40,6 +57,7 @@ type HTTPConfig struct {
 	OAuth         *oauth.Config
 	RemoteTokens  []RemoteTokenAuth
 	Wire          string
+	Authorize     RemoteAuthorizer
 }
 
 type HTTPServer struct {
@@ -87,6 +105,14 @@ func NewHTTP(server *mcp.Server, cfg HTTPConfig) (*HTTPServer, error) {
 			return nil, fmt.Errorf("remote token %q must have an ID and at least 32 characters", rt.ID)
 		}
 	}
+	wire := cfg.Wire
+	if wire == "" {
+		if cfg.InternalToken {
+			wire = "openai"
+		} else {
+			wire = "http"
+		}
+	}
 	var authorization *oauth.Server
 	if cfg.OAuth != nil {
 		if cfg.InternalToken {
@@ -96,21 +122,19 @@ func NewHTTP(server *mcp.Server, cfg HTTPConfig) (*HTTPServer, error) {
 		if err != nil || publicHost == "" || !strings.EqualFold(issuer.Hostname(), publicHost) {
 			return nil, errors.New("OAuth issuer must match the configured public host")
 		}
-		authorization, err = oauth.New(*cfg.OAuth)
+		oauthConfig := *cfg.OAuth
+		if cfg.Authorize != nil {
+			oauthConfig.ClientAccess = func(clientID string, issued time.Time) bool {
+				_, ok := cfg.Authorize(RemoteIdentity{Kind: "oauth", Subject: clientID, Channel: wire, IssuedAt: issued})
+				return ok
+			}
+		}
+		authorization, err = oauth.New(oauthConfig)
 		if err != nil {
 			return nil, fmt.Errorf("configure HTTP OAuth: %w", err)
 		}
-	} else if len(cfg.BearerToken) < 32 && len(cfg.RemoteTokens) == 0 {
+	} else if len(cfg.BearerToken) < 32 && (cfg.InternalToken || cfg.Authorize == nil && len(cfg.RemoteTokens) == 0) {
 		return nil, errors.New("HTTP bearer token must contain at least 32 characters")
-	}
-
-	wire := cfg.Wire
-	if wire == "" {
-		if cfg.InternalToken {
-			wire = "openai"
-		} else {
-			wire = "http"
-		}
 	}
 
 	remoteTokens := append([]RemoteTokenAuth(nil), cfg.RemoteTokens...)
@@ -145,11 +169,35 @@ func NewHTTP(server *mcp.Server, cfg HTTPConfig) (*HTTPServer, error) {
 		}
 
 		valid := false
+		var callerID string
 		defaultAgent := wire
 		var tokenPolicy audit.ToolPolicy
 		tokenReadOnly := false
 
-		if cfg.InternalToken {
+		if cfg.Authorize != nil {
+			identity := RemoteIdentity{Channel: wire}
+			var permission RemoteAuthorization
+			switch {
+			case cfg.InternalToken:
+				if bearer && len(provided) == len(cfg.BearerToken) && subtle.ConstantTimeCompare([]byte(provided), []byte(cfg.BearerToken)) == 1 {
+					identity.Kind, identity.Subject = "openai", "openai"
+					permission, valid = cfg.Authorize(identity)
+				}
+			case bearer:
+				identity.Kind, identity.Subject = "bearer", provided
+				permission, valid = cfg.Authorize(identity)
+				if !valid && authorization != nil {
+					if subject, issued, ok := authorization.AuthenticateBearerGrant(provided); ok {
+						identity.Kind, identity.Subject, identity.IssuedAt = "oauth", subject, issued
+						permission, valid = cfg.Authorize(identity)
+					}
+				}
+			}
+			if valid {
+				callerID = permission.CallerID
+				defaultAgent, tokenReadOnly, tokenPolicy = callerID, permission.ReadOnly, permission.Policy
+			}
+		} else if cfg.InternalToken {
 			valid = bearer && len(provided) == len(cfg.BearerToken) && subtle.ConstantTimeCompare([]byte(provided), []byte(cfg.BearerToken)) == 1
 			defaultAgent = "openai-tunnel"
 		} else if bearer {
@@ -185,7 +233,7 @@ func NewHTTP(server *mcp.Server, cfg HTTPConfig) (*HTTPServer, error) {
 		}
 
 		reqWire := wire
-		if !cfg.InternalToken && request.Header.Get("CF-Connecting-IP") != "" {
+		if cfg.Authorize == nil && !cfg.InternalToken && request.Header.Get("CF-Connecting-IP") != "" {
 			reqWire = "cloudflare"
 		}
 		agentID := audit.HeaderAgentID(request.Header, defaultAgent)
@@ -196,6 +244,7 @@ func NewHTTP(server *mcp.Server, cfg HTTPConfig) (*HTTPServer, error) {
 		ctx := audit.WithCallMeta(request.Context(), audit.CallMeta{
 			Wire:      reqWire,
 			AgentID:   agentID,
+			CallerID:  callerID,
 			SessionID: sessionID,
 			ReadOnly:  tokenReadOnly,
 			Policy:    tokenPolicy,
@@ -209,10 +258,14 @@ func matchRemoteToken(tokens []RemoteTokenAuth, provided string) (RemoteTokenAut
 	if provided == "" || len(tokens) == 0 {
 		return RemoteTokenAuth{}, false
 	}
+	now := time.Now().Unix()
 	var matched RemoteTokenAuth
 	found := false
 	for _, rt := range tokens {
 		if len(rt.Token) == len(provided) && subtle.ConstantTimeCompare([]byte(rt.Token), []byte(provided)) == 1 {
+			if rt.Disabled || (rt.ExpiresAt > 0 && now > rt.ExpiresAt) {
+				continue
+			}
 			matched = rt
 			found = true
 		}

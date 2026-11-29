@@ -1,45 +1,62 @@
 import { packagedConfig } from './runtime_config.js';
 
-// The owner's panel and toolbar icon read and change site grants, remote wire
-// switches, remote read-only policies, and pending proposals through lrmcp's
-// authenticated loopback bridge. No web page reaches this path.
-export type Definition = { name: string; title?: string; description: string; annotations: { readOnlyHint: boolean; destructiveHint: boolean }; origins?: string[] };
-export type Grant = { Site: string; Use?: boolean; Provide?: boolean; Capabilities?: Record<string, string>; Tools?: string[] };
-/** A page tool an AI wrote down after exploring a site, waiting for the owner. */
-export type Proposal = { definition: Definition; script: string; replaces: boolean };
-export type TunnelStatus = {
-  name: 'openai' | 'cloudflare' | 'http' | string;
+// The owner's slim popup reads and updates unified external access grants
+// through lrmcp's authenticated loopback bridge. No web page reaches this path.
+export type Definition = {
+  name: string;
+  title?: string;
+  description: string;
+  scopes?: string[];
+  origins?: string[];
+  programs?: string[];
+  annotations: { readOnlyHint: boolean; destructiveHint: boolean };
+};
+export type Grant = { Site: string; Use?: boolean; Provide?: boolean; Mode?: string; Capabilities?: Record<string, string>; Tools?: string[] };
+export type AccessEntry = {
+  kind: 'web' | 'remote' | 'client';
+  id: string;
+  label: string;
+  channel?: string;
+  auth_label?: string;
+  detail?: string;
+  enabled: boolean;
   configured: boolean;
-  state: 'stopped' | 'active' | 'error' | string;
-  address?: string;
-  started_at?: string;
-  expires_at?: string;
+  removable?: boolean;
+  state: string;
+  mode: 'workflows' | 'read_only' | 'full';
+  workflows?: string[];
+  expires_at?: number;
   ttl_remaining_seconds?: number;
   last_error?: string;
 };
-export type RemoteGrant = { read_only?: boolean; tools?: string[] };
-export type RemoteGrants = { openai: RemoteGrant; http: RemoteGrant };
+export type AccessSnapshot = {
+  entries: AccessEntry[];
+  available_workflows: Definition[];
+  active_external: number;
+};
+export type AccessUpdate = {
+  kind: 'web';
+  id: string;
+  enabled?: boolean;
+  mode?: 'workflows' | 'read_only' | 'full';
+  workflows?: string[];
+  set_workflows?: boolean;
+  ttl_seconds?: number;
+};
 export type RuntimeSummary = { attached_clients: number; desktop_owned: boolean; ui_available?: boolean };
 export type View = {
   site: string;
   grants: Grant[];
   pageTools: Definition[];
   machine: Definition[];
-  proposals: Proposal[];
-  tunnels?: TunnelStatus[];
-  remoteGrants?: RemoteGrants;
+  access?: AccessSnapshot;
   runtime?: RuntimeSummary;
 };
 
 type GrantAction =
   | { method: 'get'; origin: string }
-  | { method: 'set'; origin: string; grant: Grant }
-  | { method: 'approve' | 'reject'; origin: string; name: string }
-  | { method: 'tunnel_up'; origin: string; name: string; ttl_seconds?: number }
-  | { method: 'tunnel_down'; origin: string; name: string }
-  | { method: 'set_remote_grant'; origin: string; target: 'openai' | 'http'; remote: RemoteGrant }
-  | { method: 'stop_desktop'; origin: string }
-  | { method: 'ui_bootstrap'; origin: string };
+  | { method: 'set_access'; origin: string; access: AccessUpdate }
+  | { method: 'stop_desktop'; origin: string };
 
 async function postGrant(payload: GrantAction): Promise<View> {
   const stored = await chrome.storage.local.get({ address: '', token: '' });
@@ -55,21 +72,12 @@ async function postGrant(payload: GrantAction): Promise<View> {
   return body as View;
 }
 
-/** Asks lrmcp for every grant and runtime status, opened on one page origin so the answer names that page's site. */
-export async function grants(method: 'get' | 'set' | 'approve' | 'reject', origin: string, grant?: Grant, name?: string): Promise<View> {
-  if (method === 'get') return postGrant({ method: 'get', origin });
-  if (method === 'set') return postGrant({ method: 'set', origin, grant: grant! });
-  return postGrant({ method, origin, name: name! });
+export async function grants(origin: string): Promise<View> {
+  return postGrant({ method: 'get', origin });
 }
 
-export async function toggleTunnel(origin: string, name: string, up: boolean, ttlSeconds = 0): Promise<View> {
-  return up
-    ? postGrant({ method: 'tunnel_up', origin, name, ttl_seconds: ttlSeconds })
-    : postGrant({ method: 'tunnel_down', origin, name });
-}
-
-export async function setRemoteGrant(origin: string, target: 'openai' | 'http', remote: RemoteGrant): Promise<View> {
-  return postGrant({ method: 'set_remote_grant', origin, target, remote });
+export async function setAccess(origin: string, access: AccessUpdate): Promise<View> {
+  return postGrant({ method: 'set_access', origin, access });
 }
 
 export async function stopDesktop(origin: string): Promise<View> {
@@ -90,8 +98,7 @@ export async function mintStudioURL(origin: string): Promise<string> {
   return body.url as string;
 }
 
-/** Whether a grant's site covers a page origin: the same origin, or a subdomain under the same scheme. A site with a
- * port, or a local address, covers only itself. lrmcp names sites; this only matches them. */
+/** Whether a grant's site covers a page origin: the same origin, or a subdomain under the same scheme. */
 export function covers(site: string, origin: string): boolean {
   try {
     const s = new URL(site), o = new URL(origin);
@@ -101,7 +108,7 @@ export function covers(site: string, origin: string): boolean {
   } catch { return false; }
 }
 
-/** What one page does through the gateway: uses capabilities, provides its own, or both. */
+/** Whether the active page is currently authorized to call lrmcp. */
 export function roles(view: View | null, origin: string): { uses: boolean; provides: boolean } {
   if (!view) return { uses: false, provides: false };
   const own = view.grants.find(grant => covers(grant.Site, origin));

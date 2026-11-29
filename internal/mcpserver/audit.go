@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/hicancan/local-runtime-mcp/internal/audit"
+	"github.com/hicancan/local-runtime-mcp/internal/jsrt"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -24,20 +25,29 @@ type ActiveMCPSession struct {
 }
 
 type sessionInput struct {
-	Action    string `json:"action" jsonschema:"session lifecycle action: start (open fresh named task thread), update (post progress milestone), or done (finish task and reclaim temporary browser tabs)"`
-	Title     string `json:"title,omitempty" jsonschema:"concise task title shown in the activity sidebar (recommended on start)"`
-	Message   string `json:"message,omitempty" jsonschema:"concise human-readable milestone or completion summary"`
-	Status    string `json:"status,omitempty" jsonschema:"optional status hint: working, waiting, done, or error"`
-	SessionID string `json:"session_id,omitempty" jsonschema:"optional explicit task session identifier"`
-	AgentID   string `json:"agent_id,omitempty" jsonschema:"optional logical agent identifier when multiple sub-agents share one connection"`
+	Action    string   `json:"action" jsonschema:"session lifecycle or task channel action: start (open named task thread or delegate to assignee), update (post progress, claim, or ask a question with status='waiting'), done (finish task with summary/artifacts and reclaim temporary browser tabs), get (read one task/session with prompt, result, and recent events), or list (list sessions filtered by agent_id, assignee, parent_id, or status)"`
+	Title     string   `json:"title,omitempty" jsonschema:"concise task title shown in the activity sidebar (recommended on start)"`
+	Message   string   `json:"message,omitempty" jsonschema:"concise human-readable milestone, question (when status='waiting'), or completion summary"`
+	Status    string   `json:"status,omitempty" jsonschema:"optional status hint: queued, working, waiting, done, or error"`
+	SessionID string   `json:"session_id,omitempty" jsonschema:"optional explicit task session identifier"`
+	AgentID   string   `json:"agent_id,omitempty" jsonschema:"optional logical agent identifier (or filter on action='list')"`
+	CWD       string   `json:"cwd,omitempty" jsonschema:"optional local working directory for this session (shown in Studio with one-click open)"`
+	ParentID  string   `json:"parent_id,omitempty" jsonschema:"optional parent session ID linking delegated subtasks into a task tree"`
+	Assignee  string   `json:"assignee,omitempty" jsonschema:"optional target agent ID when delegating a task on start (or filter on list); delegating does not hijack caller's active task"`
+	Prompt    string   `json:"prompt,omitempty" jsonschema:"optional task instructions stored in the shared audit channel so assignee reads full context via session(action='get')"`
+	Artifacts []string `json:"artifacts,omitempty" jsonschema:"optional file paths or URLs attached to the task or completion receipt"`
+	Limit     int      `json:"limit,omitempty" jsonschema:"optional max sessions returned by list (default 40) or recent events returned by get (default 25)"`
 }
 
 type sessionOutput struct {
-	Recorded   bool   `json:"recorded"`
-	EventID    int64  `json:"event_id,omitempty"`
-	SessionID  string `json:"session_id,omitempty"`
-	Status     string `json:"status,omitempty"`
-	ClosedTabs *int   `json:"closed_tabs,omitempty"`
+	Recorded   bool            `json:"recorded"`
+	EventID    int64           `json:"event_id,omitempty"`
+	SessionID  string          `json:"session_id,omitempty"`
+	Status     string          `json:"status,omitempty"`
+	ClosedTabs *int            `json:"closed_tabs,omitempty"`
+	Session    *audit.Session  `json:"session,omitempty"`
+	Sessions   []audit.Session `json:"sessions,omitempty"`
+	Events     []audit.Event   `json:"events,omitempty"`
 }
 
 func shortTaskID() string {
@@ -104,14 +114,14 @@ func sessionToolSpec(m *Managed, store *audit.Store, defaultWire string) toolSpe
 	sessTool := inputTool[sessionInput](
 		tool(
 			"session",
-			"Manage task session & milestones",
-			"Optional for one-off read-only queries (call run directly instead). Use action='start' with title for multi-step tasks or browser workflows, action='update' for major milestones, and action='done' when finished to close the task thread and reclaim temporary browser tabs not marked via markHandoff.",
+			"Manage task sessions & cross-agent task channel",
+			"Unified task timeline and cross-agent coordination channel. Use action='start' with title for multi-step tasks (or add assignee + prompt to delegate a task to another agent without switching your own active task), action='update' for progress or to ask a question with status='waiting', action='done' with summary/artifacts to close the task and reclaim temporary browser tabs, and action='get' / 'list' to inspect task prompts, status, artifacts, and recent events.",
 			true, false, false, false,
 		),
 		func(schema *jsonschema.Schema) {
 			schema.Required = []string{"action"}
-			schema.Properties["action"].Enum = enum("start", "update", "done")
-			schema.Properties["status"].Enum = enum("working", "waiting", "done", "error")
+			schema.Properties["action"].Enum = enum("start", "update", "done", "get", "list")
+			schema.Properties["status"].Enum = enum("queued", "working", "waiting", "done", "error")
 		},
 	)
 	return toolSpec{
@@ -121,27 +131,102 @@ func sessionToolSpec(m *Managed, store *audit.Store, defaultWire string) toolSpe
 			mcp.AddTool(s, sessTool, func(ctx context.Context, req *mcp.CallToolRequest, in sessionInput) (*mcp.CallToolResult, sessionOutput, error) {
 				action := strings.ToLower(strings.TrimSpace(in.Action))
 				switch action {
-				case "start", "update", "done":
+				case "start", "update", "done", "get", "list":
 				default:
-					return nil, sessionOutput{}, errors.New("action must be start, update, or done")
+					return nil, sessionOutput{}, errors.New("action must be start, update, done, get, or list")
 				}
 
 				sid, aid, clientName, wire, baseKey := resolveCaller(ctx, m, req.Session, defaultWire, in.AgentID)
+
+				if action == "list" {
+					if store == nil {
+						return nil, sessionOutput{Recorded: false, Sessions: []audit.Session{}}, nil
+					}
+					limit := in.Limit
+					if limit <= 0 {
+						limit = 40
+					}
+					list, err := store.ListSessionsFiltered(audit.SessionFilter{
+						AgentID:  strings.TrimSpace(in.AgentID),
+						Assignee: strings.TrimSpace(in.Assignee),
+						ParentID: strings.TrimSpace(in.ParentID),
+						Status:   strings.TrimSpace(in.Status),
+						Limit:    limit,
+					})
+					if err != nil {
+						return nil, sessionOutput{}, err
+					}
+					return nil, sessionOutput{Recorded: false, Sessions: list}, nil
+				}
+
+				if action == "get" {
+					if store == nil {
+						return nil, sessionOutput{}, errors.New("audit store is unavailable")
+					}
+					targetSID := sid
+					if explicit := audit.SanitizeID(in.SessionID); explicit != "" {
+						targetSID = explicit
+					}
+					sess, err := store.GetSession(targetSID)
+					if err != nil && !strings.Contains(targetSID, ":") {
+						if alt, altErr := store.GetSession(wire + ":" + targetSID); altErr == nil {
+							sess, err = alt, nil
+						}
+					}
+					if err != nil {
+						return nil, sessionOutput{}, fmt.Errorf("session %q not found", targetSID)
+					}
+					evLimit := in.Limit
+					if evLimit <= 0 || evLimit > 100 {
+						evLimit = 25
+					}
+					evs, _ := store.ListEvents(audit.EventFilter{SessionID: sess.ID, Limit: evLimit, Compact: true})
+					return nil, sessionOutput{
+						Recorded:  false,
+						SessionID: sess.ID,
+						Status:    sess.Status,
+						Session:   &sess,
+						Events:    evs,
+					}, nil
+				}
+
+				callerSID := sid
+				assignee := audit.SanitizeID(in.Assignee)
+				parentID := strings.TrimSpace(in.ParentID)
+				isDelegation := action == "start" && assignee != "" && assignee != aid
 
 				explicitSID := audit.SanitizeID(in.SessionID)
 				if explicitSID != "" {
 					if strings.Contains(explicitSID, ":") {
 						sid = explicitSID
+					} else if action == "update" || action == "done" {
+						// Prefer an existing session matching the bare ID (e.g. task-xxxx created by a peer).
+						if store != nil {
+							if existing, err := store.GetSession(explicitSID); err == nil {
+								sid = existing.ID
+							} else {
+								sid = wire + ":" + explicitSID
+							}
+						} else {
+							sid = wire + ":" + explicitSID
+						}
 					} else {
 						sid = wire + ":" + explicitSID
 					}
-					if baseKey != "" && action != "done" {
+					if baseKey != "" && action != "done" && !isDelegation {
 						m.setActiveTask(baseKey, sid)
 					}
 				} else if action == "start" {
-					sid = wire + ":task-" + shortTaskID()
-					if baseKey != "" {
-						m.setActiveTask(baseKey, sid)
+					if isDelegation {
+						sid = "task-" + shortTaskID()
+						if parentID == "" {
+							parentID = callerSID
+						}
+					} else {
+						sid = wire + ":task-" + shortTaskID()
+						if baseKey != "" {
+							m.setActiveTask(baseKey, sid)
+						}
 					}
 				}
 
@@ -150,6 +235,12 @@ func sessionToolSpec(m *Managed, store *audit.Store, defaultWire string) toolSpe
 					switch action {
 					case "done":
 						status = "done"
+					case "start":
+						if isDelegation {
+							status = "queued"
+						} else {
+							status = "working"
+						}
 					default:
 						status = "working"
 					}
@@ -166,12 +257,12 @@ func sessionToolSpec(m *Managed, store *audit.Store, defaultWire string) toolSpe
 				var closedTabs *int
 				if action == "done" {
 					m.clearActiveTask(sid)
-					if baseKey != "" {
+					if baseKey != "" && m.getActiveTask(baseKey) == sid {
 						m.clearActiveTask(baseKey)
 					}
 					n := 0
 					if m.runtime != nil {
-						n = m.runtime.CloseSession(ctx, sid)
+						n = m.runtime.CloseSession(ctx, jsrt.CallerSessionID(audit.CallMetaFromContext(ctx).CallerID, sid))
 					}
 					closedTabs = &n
 				}
@@ -187,11 +278,27 @@ func sessionToolSpec(m *Managed, store *audit.Store, defaultWire string) toolSpe
 					Title:      in.Title,
 					Message:    msg,
 					Status:     status,
+					CWD:        in.CWD,
+					ParentID:   parentID,
+					Assignee:   assignee,
+					Prompt:     in.Prompt,
+					Artifacts:  in.Artifacts,
 				})
 				if err != nil {
 					return nil, sessionOutput{}, err
 				}
-				return nil, sessionOutput{Recorded: true, EventID: ev.ID, SessionID: ev.SessionID, Status: status, ClosedTabs: closedTabs}, nil
+				var sessPtr *audit.Session
+				if sObj, err := store.GetSession(ev.SessionID); err == nil {
+					sessPtr = &sObj
+				}
+				return nil, sessionOutput{
+					Recorded:   true,
+					EventID:    ev.ID,
+					SessionID:  ev.SessionID,
+					Status:     status,
+					ClosedTabs: closedTabs,
+					Session:    sessPtr,
+				}, nil
 			})
 		},
 	}
@@ -304,7 +411,7 @@ func (m *Managed) installMiddleware(store *audit.Store, defaultWire string) {
 			if meta.Policy != nil {
 				ro, dest, known := m.toolHints(toolName)
 				if !known || !meta.Policy(toolName, ro, dest) {
-					errMsg := "tool " + toolName + " is not granted to this remote token"
+					errMsg := "tool " + toolName + " is not granted to this caller"
 					if store != nil {
 						evID, auditSID := store.StartTool(audit.StartToolInput{
 							SessionID:  sid,
@@ -401,12 +508,11 @@ func (m *Managed) toolHints(name string) (readOnly, destructive, known bool) {
 		}
 	}
 	if m.registry != nil {
-		for _, def := range m.registry.List() {
-			if def.Name == name {
-				return def.Annotations.ReadOnlyHint, def.Annotations.DestructiveHint, true
-			}
+		defs := m.registry.List()
+		if m.localApps {
+			defs = m.registry.AllDefinitions()
 		}
-		for _, def := range m.registry.AppDefinitions() {
+		for _, def := range defs {
 			if def.Name == name {
 				return def.Annotations.ReadOnlyHint, def.Annotations.DestructiveHint, true
 			}
@@ -494,7 +600,7 @@ func (m *Managed) CloseSession(sessionID string) bool {
 	}
 	m.clearActiveTask(sessionID)
 	if m.runtime != nil {
-		m.runtime.CloseSession(context.Background(), sessionID)
+		m.runtime.CloseTaskSessions(context.Background(), sessionID)
 	}
 	bare := sessionID
 	if idx := strings.IndexByte(sessionID, ':'); idx >= 0 {

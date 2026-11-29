@@ -164,3 +164,41 @@ func TestListSkipDirSearchExactLimitMinifiedCapAndContext(t *testing.T) {
 		t.Fatal("SearchTextContext ignored canceled context")
 	}
 }
+
+func TestBinaryReadWriteAndOverwrite(t *testing.T) {
+	service := New()
+	ctx := context.Background()
+	root := t.TempDir()
+	path := filepath.Join(root, "assets", "shot.png")
+	png := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01, 0xff}
+
+	w1, err := service.WriteBytes(ctx, path, png, WriteTextOptions{Mode: "create", CreateParents: true})
+	if err != nil || !w1.Created || w1.Bytes != len(png) || len(w1.SHA256) != 64 {
+		t.Fatalf("WriteBytes create = %+v, %v", w1, err)
+	}
+	r1, err := ReadBytesContext(ctx, path, ReadBytesOptions{WithSHA256: true})
+	if err != nil || string(r1.Data) != string(png) || r1.SHA256 != w1.SHA256 {
+		t.Fatalf("ReadBytes = %+v, %v", r1, err)
+	}
+	// Replace with matching CAS hash succeeds.
+	png2 := append(append([]byte(nil), png...), 0x42)
+	w2, err := service.WriteBytes(ctx, path, png2, WriteTextOptions{Mode: "replace", ExpectedSHA256: w1.SHA256})
+	if err != nil || w2.Created || w2.Bytes != len(png2) {
+		t.Fatalf("WriteBytes replace = %+v, %v", w2, err)
+	}
+	// Overwrite replaces existing file without expected_sha256, and also creates missing files.
+	png3 := []byte{0x00, 0xde, 0xad, 0xbe, 0xef}
+	w3, err := service.WriteBytes(ctx, path, png3, WriteTextOptions{Mode: "overwrite"})
+	if err != nil || w3.Created || w3.Bytes != len(png3) {
+		t.Fatalf("WriteBytes overwrite existing = %+v, %v", w3, err)
+	}
+	pathNew := filepath.Join(root, "assets", "fresh.bin")
+	w4, err := service.WriteBytes(ctx, pathNew, png3, WriteTextOptions{Mode: "overwrite"})
+	if err != nil || !w4.Created || w4.Bytes != len(png3) {
+		t.Fatalf("WriteBytes overwrite new = %+v, %v", w4, err)
+	}
+	// Overwrite rejects expected_sha256.
+	if _, err := service.WriteBytes(ctx, pathNew, png3, WriteTextOptions{Mode: "overwrite", ExpectedSHA256: w4.SHA256}); err == nil {
+		t.Fatal("overwrite unexpectedly allowed expected_sha256")
+	}
+}

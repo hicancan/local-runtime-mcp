@@ -188,12 +188,28 @@ func (c *cdpClient) releaseBgCapturerByTarget(targetID string) {
 }
 
 func (c *cdpClient) screenshotTab(ctx context.Context, tabID, targetID string, options ScreenshotOptions) ([]byte, ScreenshotInfo, error) {
-	if options.FullPage && (options.ClipW != 0 || options.ClipH != 0 || options.ClipX != 0 || options.ClipY != 0) {
-		return nil, ScreenshotInfo{}, errors.New("full_page and clip fields are mutually exclusive")
+	hasLocator := options.Locator != nil && !options.Locator.empty()
+	hasClip := options.ClipW != 0 || options.ClipH != 0 || options.ClipX != 0 || options.ClipY != 0
+	if options.FullPage && (hasClip || hasLocator) {
+		return nil, ScreenshotInfo{}, errors.New("full_page cannot be combined with clip or locator")
 	}
-	if (options.ClipW == 0) != (options.ClipH == 0) || options.ClipW < 0 || options.ClipH < 0 || options.ClipX < 0 || options.ClipY < 0 {
+	if hasLocator && hasClip {
+		return nil, ScreenshotInfo{}, errors.New("locator and clip fields are mutually exclusive")
+	}
+	if !hasLocator && ((options.ClipW == 0) != (options.ClipH == 0) || options.ClipW < 0 || options.ClipH < 0 || options.ClipX < 0 || options.ClipY < 0) {
 		return nil, ScreenshotInfo{}, errors.New("clip requires positive clip_width and clip_height with non-negative coordinates")
 	}
+	if options.Scale < 0 || options.Scale > 4 {
+		return nil, ScreenshotInfo{}, errors.New("scale must be between 0 and 4")
+	}
+	if options.Padding < 0 || options.Padding > 256 {
+		return nil, ScreenshotInfo{}, errors.New("padding must be between 0 and 256")
+	}
+	scale := options.Scale
+	if scale == 0 {
+		scale = 1
+	}
+
 	ts, err := c.ensureAttached(ctx, targetID)
 	if err != nil {
 		return nil, ScreenshotInfo{}, err
@@ -215,6 +231,63 @@ func (c *cdpClient) screenshotTab(ctx context.Context, tabID, targetID string, o
 		metaCh <- metaPair{title: t, pageURL: u}
 	}()
 
+	var metrics struct {
+		CSSVisualViewport *struct {
+			PageX        float64 `json:"pageX"`
+			PageY        float64 `json:"pageY"`
+			ClientWidth  float64 `json:"clientWidth"`
+			ClientHeight float64 `json:"clientHeight"`
+			Zoom         float64 `json:"zoom"`
+		} `json:"cssVisualViewport"`
+		VisualViewport struct {
+			PageX        float64 `json:"pageX"`
+			PageY        float64 `json:"pageY"`
+			ClientWidth  float64 `json:"clientWidth"`
+			ClientHeight float64 `json:"clientHeight"`
+			Zoom         float64 `json:"zoom"`
+		} `json:"visualViewport"`
+		CSSContentSize *struct {
+			Width  float64 `json:"width"`
+			Height float64 `json:"height"`
+		} `json:"cssContentSize"`
+		ContentSize struct {
+			Width  float64 `json:"width"`
+			Height float64 `json:"height"`
+		} `json:"contentSize"`
+	}
+	if err := c.Send(ctx, sessID, "Page.getLayoutMetrics", nil, &metrics); err != nil {
+		<-metaCh
+		return nil, ScreenshotInfo{}, err
+	}
+	vp := metrics.VisualViewport
+	if metrics.CSSVisualViewport != nil && metrics.CSSVisualViewport.ClientWidth > 0 {
+		vp.PageX = metrics.CSSVisualViewport.PageX
+		vp.PageY = metrics.CSSVisualViewport.PageY
+		vp.ClientWidth = metrics.CSSVisualViewport.ClientWidth
+		vp.ClientHeight = metrics.CSSVisualViewport.ClientHeight
+		if metrics.CSSVisualViewport.Zoom > 0 {
+			vp.Zoom = metrics.CSSVisualViewport.Zoom
+		}
+	}
+	cs := metrics.ContentSize
+	if metrics.CSSContentSize != nil && metrics.CSSContentSize.Width > 0 {
+		cs.Width = metrics.CSSContentSize.Width
+		cs.Height = metrics.CSSContentSize.Height
+	}
+	zoom := vp.Zoom
+	if zoom <= 0 {
+		zoom = 1
+	}
+	makeClip := func(cx, cy, cw, ch float64) map[string]any {
+		return map[string]any{
+			"x":      cx * zoom,
+			"y":      cy * zoom,
+			"width":  cw * zoom,
+			"height": ch * zoom,
+			"scale":  scale / zoom,
+		}
+	}
+
 	x, y := 0, 0
 	width, height := 1280, 720
 	var pageX, pageY float64
@@ -224,51 +297,72 @@ func (c *cdpClient) screenshotTab(ctx context.Context, tabID, targetID string, o
 		"fromSurface": true,
 	}
 
-	if options.ClipW > 0 && !options.FullPage {
-		// Explicit clip already defines exact bounds; skip redundant Page.getLayoutMetrics RPC.
-		x, y = options.ClipX, options.ClipY
-		width, height = options.ClipW, options.ClipH
-		captureBeyond = true
-		params["clip"] = map[string]any{"x": x, "y": y, "width": width, "height": height, "scale": 1}
-	} else {
-		var metrics struct {
-			CSSVisualViewport *struct {
-				PageX        float64 `json:"pageX"`
-				PageY        float64 `json:"pageY"`
-				ClientWidth  float64 `json:"clientWidth"`
-				ClientHeight float64 `json:"clientHeight"`
-			} `json:"cssVisualViewport"`
-			VisualViewport struct {
-				PageX        float64 `json:"pageX"`
-				PageY        float64 `json:"pageY"`
-				ClientWidth  float64 `json:"clientWidth"`
-				ClientHeight float64 `json:"clientHeight"`
-			} `json:"visualViewport"`
-			CSSContentSize *struct {
-				Width  float64 `json:"width"`
-				Height float64 `json:"height"`
-			} `json:"cssContentSize"`
-			ContentSize struct {
-				Width  float64 `json:"width"`
-				Height float64 `json:"height"`
-			} `json:"contentSize"`
-		}
-		if err := c.Send(ctx, sessID, "Page.getLayoutMetrics", nil, &metrics); err != nil {
+	if hasLocator {
+		target, err := c.resolveTarget(ctx, ts, *options.Locator)
+		if err != nil {
 			<-metaCh
 			return nil, ScreenshotInfo{}, err
 		}
-		vp := metrics.VisualViewport
-		if metrics.CSSVisualViewport != nil && metrics.CSSVisualViewport.ClientWidth > 0 {
-			vp.PageX = metrics.CSSVisualViewport.PageX
-			vp.PageY = metrics.CSSVisualViewport.PageY
-			vp.ClientWidth = metrics.CSSVisualViewport.ClientWidth
-			vp.ClientHeight = metrics.CSSVisualViewport.ClientHeight
+		fn := `function() {
+			let r = this.getBoundingClientRect();
+			const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+			const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+			const inView = r.width > 0 && r.height > 0 && r.left >= 0 && r.top >= 0 && r.right <= vw && r.bottom <= vh;
+			if (!inView) {
+				this.scrollIntoView({ block: 'center', inline: 'nearest' });
+				r = this.getBoundingClientRect();
+			}
+			return {
+				left: r.left,
+				top: r.top,
+				w: r.width,
+				h: r.height,
+				scrollX: window.scrollX || 0,
+				scrollY: window.scrollY || 0,
+			};
+		}`
+		rawRect, err := c.callOnBackendNode(ctx, ts, target, fn, nil)
+		if err != nil {
+			<-metaCh
+			return nil, ScreenshotInfo{}, err
 		}
-		cs := metrics.ContentSize
-		if metrics.CSSContentSize != nil && metrics.CSSContentSize.Width > 0 {
-			cs.Width = metrics.CSSContentSize.Width
-			cs.Height = metrics.CSSContentSize.Height
+		rm, ok := rawRect.(map[string]any)
+		if !ok {
+			<-metaCh
+			return nil, ScreenshotInfo{}, errors.New("locator element returned invalid bounding box")
 		}
+		left, _ := toFloat64(rm["left"])
+		top, _ := toFloat64(rm["top"])
+		rw, _ := toFloat64(rm["w"])
+		rh, _ := toFloat64(rm["h"])
+		scrollX, _ := toFloat64(rm["scrollX"])
+		scrollY, _ := toFloat64(rm["scrollY"])
+		if rw <= 0 || rh <= 0 {
+			<-metaCh
+			return nil, ScreenshotInfo{}, errors.New("locator element has zero width or height")
+		}
+		pad := options.Padding
+		docX := scrollX + left
+		docY := scrollY + top
+		cx := math.Max(0, docX-pad)
+		cy := math.Max(0, docY-pad)
+		cw := rw + (docX - cx) + pad
+		ch := rh + (docY - cy) + pad
+		vx := cx - scrollX
+		vy := cy - scrollY
+		fitsViewport := vx >= -0.5 && vy >= -0.5 && vx+cw <= vp.ClientWidth+1 && vy+ch <= vp.ClientHeight+1
+		captureBeyond = !fitsViewport
+		x, y = int(math.Floor(cx)), int(math.Floor(cy))
+		width, height = int(math.Ceil(cw)), int(math.Ceil(ch))
+		params["clip"] = makeClip(cx, cy, cw, ch)
+	} else if options.ClipW > 0 && !options.FullPage {
+		cx, cy, cw, ch := options.ClipX, options.ClipY, options.ClipW, options.ClipH
+		fitsViewport := cx >= vp.PageX-0.5 && cy >= vp.PageY-0.5 && cx+cw <= vp.PageX+vp.ClientWidth+1 && cy+ch <= vp.PageY+vp.ClientHeight+1
+		captureBeyond = !fitsViewport
+		x, y = int(math.Floor(cx)), int(math.Floor(cy))
+		width, height = int(math.Ceil(cw)), int(math.Ceil(ch))
+		params["clip"] = makeClip(cx, cy, cw, ch)
+	} else {
 		pageX, pageY = vp.PageX, vp.PageY
 		width = int(math.Round(vp.ClientWidth))
 		height = int(math.Round(vp.ClientHeight))
@@ -282,7 +376,9 @@ func (c *cdpClient) screenshotTab(ctx context.Context, tabID, targetID string, o
 			width = int(math.Ceil(cs.Width))
 			height = int(math.Ceil(cs.Height))
 			captureBeyond = true
-			params["clip"] = map[string]any{"x": 0, "y": 0, "width": width, "height": height, "scale": 1}
+			params["clip"] = makeClip(0, 0, cs.Width, cs.Height)
+		} else if scale != 1 {
+			params["clip"] = makeClip(pageX, pageY, vp.ClientWidth, vp.ClientHeight)
 		}
 	}
 	if width < 1 || height < 1 || width > 32768 || height > 32768 || int64(width)*int64(height) > 100_000_000 {
@@ -310,7 +406,7 @@ func (c *cdpClient) screenshotTab(ctx context.Context, tabID, targetID string, o
 	meta := <-metaCh
 
 	shotID := ""
-	if !options.FullPage && options.ClipW == 0 {
+	if !options.FullPage && !hasClip && !hasLocator {
 		shotID = fmt.Sprintf("%s:p%x", epoch, time.Now().UnixNano())
 		ts.mu.Lock()
 		ts.viewport = &viewportCapture{
@@ -336,6 +432,19 @@ func (c *cdpClient) screenshotTab(ctx context.Context, tabID, targetID string, o
 		FullPage:     options.FullPage,
 		MIMEType:     "image/png",
 	}, nil
+}
+
+func toFloat64(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	default:
+		return 0, false
+	}
 }
 
 func (c *cdpClient) actTab(ctx context.Context, tabID, targetID string, action Action) (ActionResult, error) {

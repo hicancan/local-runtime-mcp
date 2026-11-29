@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/hicancan/local-runtime-mcp/internal/audit"
@@ -22,9 +23,10 @@ import (
 
 const Version = version.Version
 
-const instructions = `Local Runtime MCP (lrmcp) exposes this machine via 4 orthogonal primitives:
-- run(title, code, ...): stateful async JS runtime with concurrent proc, fs, browser (native browser-level CDP + DevTools + Tracing), desktop, img, caps, emitImage, print, sleep, and help(topic?). See run's description for exact SDK signatures.
-- Call run directly for one-off queries. Use session(action='start'...'done') for multi-step tasks or whenever opening temporary browser tabs so 'done' reclaims them. Use wait(cell_id) to continue or cancel a running cell.`
+const instructions = `Local Runtime MCP (lrmcp) exposes this machine via 3 orthogonal primitives (plus saved reusable workflows):
+- run(title, code, ...): stateful async JS runtime with concurrent proc, fs (text + binary bytes), browser (native CDP + DevTools + Tracing + background screenshots), desktop, img, workflows (list/call/save/setEnabled/delete with automatic Git history), emitImage, print, sleep, and help(topic?).
+- session(action='start'|'update'|'done'|'get'|'list'): shared task timeline and cross-agent coordination channel (record cwd/artifacts, delegate with assignee + prompt, ask questions via status='waiting', finish with artifacts and reclaim temp tabs).
+- wait(cell_id | session_id/agent_id/assignee/parent_id): await or cancel a running run/workflow cell, OR zero-poll block until a peer agent's session enters waiting/done/error.`
 
 const runToolDescription = `Execute async JavaScript in this session's persistent VM (top-level let/const/var/function persist across turns; bare final expressions auto-return in cell.value; parallelize with await Promise.allSettled([...]); call help(topic?) anytime for full docs). All SDK options use strict snake_case and fail fast on unknown fields.
 
@@ -35,19 +37,19 @@ SDK signatures (all async unless noted):
 - proc.continue({ session_id, output_cursor?, stdin?, close_stdin?, terminate?, yield_time_ms?, columns?, rows? }); proc.kill(session_id)
 - fs.list(path, { max_depth?, include_hidden?, max_entries? }?) -> { entries: [{ path, type, size?, modified_at }], truncated, skipped }
 - fs.stat(path, { with_sha256? }? | bool?) -> { path, type, size, modified_at, mime_type?, symlink_target?, sha256? }
-- fs.read(path, { start_line?, end_line?, line_count?, max_bytes?, with_sha256? }?) -> { path, content, size, start_line, end_line, next_line?, truncated, sha256? }
-- fs.write(path, content, { mode?: "create"|"replace", expected_sha256?, create_parents? }?) -> { path, bytes, created, sha256 }
+- fs.read(path, { start_line?, end_line?, line_count?, max_bytes?, with_sha256?, encoding?: "utf8"|"bytes"|"base64" }?) -> text or { path, bytes|base64, size, mime_type?, sha256? }
+- fs.write(path, content | Uint8Array | ArrayBuffer | { base64 } | imageResult, { mode?: "create"|"replace"|"overwrite", expected_sha256?, create_parents? }?) -> { path, bytes, created, sha256 }
 - fs.patch(path, [{ before?, old, new, after? }], expected_sha256) -> { path, bytes, hunks, sha256 }
 - fs.search(path, query, { regex?, case_sensitive?, include_hidden?, max_results? }?) -> { matches: [{ path, line, column, text }], truncated, skipped }
 - browser.status() -> { connected, extension_connected, instances: [{ browser_id, label, state, cdp_url, connected, extension_version }] }
 - browser.connect(browser_id?); browser.tabs(browser_id? | { browser_id?, include_workers? }?) -> TabHandle[]
 - browser.open(url, { browser_id?, active?, control_id?, session_name?, group? }?) -> TabHandle; browser.tab(id) (sync); browser.cleanup()
 - browser.cdp(method, params?, browser_id?); browser.traceStart({ browser_id?, tab_id?, reload?, ignore_cache?, categories? }?); browser.traceStop(file_path? | { file_path?, browser_id? }?, browser_id?)
-- TabHandle (.id/.title/.url/.browser_id): .goto(url) | .reload() | .back() | .forward() | .close() | .markHandoff() (sync) | .snapshot({ diff?, max_elements?, max_text? }?) | .screenshot({ full_page?, clip_x?, clip_y?, clip_width?, clip_height? }?) | .eval(jsOrFn, ...args) | .cdp(method, params?) | .getByRole(role, nameOrOpts?)/.getByText/.getByLabel/.getByPlaceholder/.locator(css) -> .click()/.fill(t)/.type(t)/.press(k)/.select(o)/.check(b)/.uploadFiles(paths)/.waitFor({ timeout_ms? })/.nth(i) | .network({ resource_types?, url_contains?, include_preserved?, failed_only?, limit? }?) | .networkBody(req_id) | .console({ levels?, limit? }?) | .emulate({ width?, height?, mobile?, cpu_throttling_rate?, network_preset?, color_scheme?, ... }) | .css(selectorOrLoc) | .heapSnapshot(path?) | .logpoint(url, line1Based, expr, col0Based?) | .screencastStart(opts?) | .screencastStop()
+- TabHandle (.id/.title/.url/.browser_id): .goto(url) | .reload() | .back() | .forward() | .close() | .markHandoff() (sync) | .snapshot({ diff?, max_elements?, max_text? }?) | .screenshot({ full_page?, clip_x?, clip_y?, clip_width?, clip_height?, scale?, locator?, padding? }?) | .eval(jsOrFn, ...args) | .cdp(method, params?) | .getByRole(role, nameOrOpts?)/.getByText/.getByLabel/.getByPlaceholder/.locator(css) -> .click()/.fill(t)/.type(t)/.press(k)/.select(o)/.check(b)/.uploadFiles(paths)/.waitFor({ timeout_ms? })/.screenshot({ scale?, padding? }?)/.nth(i) | .network({ resource_types?, url_contains?, include_preserved?, failed_only?, limit? }?) | .networkBody(req_id) | .console({ levels?, limit? }?) | .emulate({ width?, height?, mobile?, cpu_throttling_rate?, network_preset?, color_scheme?, ... }) | .css(selectorOrLoc) | .heapSnapshot(path?) | .logpoint(url, line1Based, expr, col0Based?) | .screencastStart(opts?) | .screencastStop()
 - desktop.targets({ pid?, title?, process? }?) -> { displays, windows: [{ target_id, pid, process, title, bounds, state, active }] }; desktop.state({ target_id?, display_id?, control_id?, image?, elements?: "all"|"interactive"|"none", max_elements?, offset?, max_width?, max_height? }?); desktop.wait({ target_id, name?, role?, automation_id?, until?: "present"|"absent", timeout_ms?, image? }); desktop.action({ kind, control_id?, target_id?, state_id?, ref_id?, ... }); desktop.control("status"|"acquire"|"release", { control_id?, label? }?)
 - img.read(path, { max_bytes?, max_pixels?, max_width?, max_height?, crop_x?, crop_y?, crop_width?, crop_height? }?); emitImage(imgOrShotOrPath, label?) (sync)
 - inputFiles / inputFile: host-uploaded or generated files passed via run's optional files parameter are automatically downloaded locally and bound as inputFiles ([{ file_id, name, path, mime_type, size, sha256 }]) and inputFile (inputFiles[0] || null)
-- caps.list() -> Capability[]; caps.call(name, args?, browser_id?, tab_id?); help(topic?) (sync); print(...); sleep(ms)`
+- workflows.list() -> Workflow[]; workflows.call(name, args?, browser_id?, tab_id?); workflows.save(name, def, script, msg?); workflows.setEnabled(name, on); workflows.delete(name); help(topic?) (sync); print(...); sleep(ms)`
 
 // ToolFilter reports whether a tool with the given name and side-effect hints
 // should be visible and callable on this MCP server.
@@ -76,12 +78,14 @@ type Managed struct {
 
 	mu          sync.Mutex
 	wire        string
+	localApps   bool
 	readOnly    bool
 	filter      ToolFilter
 	registered  map[string]string
 	static      []toolSpec
 	registry    *capability.Registry
 	runtime     *jsrt.Engine
+	audit       *audit.Store
 	inbound     *inboundStore
 	ownsRuntime bool
 
@@ -124,28 +128,23 @@ func NewManaged(deps Dependencies) *Managed {
 	managed := &Managed{
 		Server:      server,
 		wire:        deps.Wire,
+		localApps:   deps.LocalApps,
 		readOnly:    deps.ReadOnly,
 		filter:      deps.Filter,
 		registered:  map[string]string{},
 		registry:    deps.Capabilities,
 		runtime:     engine,
+		audit:       deps.Audit,
 		inbound:     newInboundStore(deps.InboundDir),
 		ownsRuntime: ownsRuntime,
 		activeTasks: map[string]string{},
 	}
 
-	static := []toolSpec{
+	managed.static = []toolSpec{
 		runToolSpec(managed, deps.Wire),
 		waitToolSpec(managed, deps.Wire),
 		sessionToolSpec(managed, deps.Audit, deps.Wire),
 	}
-	if deps.Capabilities.Proposes() {
-		static = append(static, proposeToolSpec(deps.Capabilities))
-	}
-	if deps.LocalApps {
-		registerLocalAppTools(server, deps.Capabilities)
-	}
-	managed.static = static
 
 	managed.installMiddleware(deps.Audit, deps.Wire)
 	managed.Sync()
@@ -195,7 +194,11 @@ func (m *Managed) syncLocked() {
 		spec.register(m.Server)
 	}
 	if m.registry != nil {
-		for _, definition := range m.registry.List() {
+		defs := m.registry.List()
+		if m.localApps {
+			defs = m.registry.AllDefinitions()
+		}
+		for _, definition := range defs {
 			if !allow(definition.Name, definition.Annotations.ReadOnlyHint, definition.Annotations.DestructiveHint) {
 				continue
 			}
@@ -205,7 +208,7 @@ func (m *Managed) syncLocked() {
 				continue
 			}
 			m.registered[definition.Name] = string(fingerprint)
-			addCapabilityTool(m.Server, m.registry, definition)
+			addCapabilityTool(m, m.Server, m.registry, definition)
 		}
 	}
 	var gone []string
@@ -241,9 +244,16 @@ type runInput struct {
 }
 
 type waitInput struct {
-	CellID    string `json:"cell_id" jsonschema:"cell_id returned by a running run call"`
-	YieldMS   int    `json:"yield_ms,omitempty" jsonschema:"milliseconds to wait for completion or incremental output (1-60000; default 15000)"`
-	Terminate bool   `json:"terminate,omitempty" jsonschema:"when true, immediately cancel the running cell and all its in-flight sub-operations"`
+	CellID          string   `json:"cell_id,omitempty" jsonschema:"cell_id returned by a running run or long capability call"`
+	SessionID       string   `json:"session_id,omitempty" jsonschema:"wait without polling for this cross-agent session/task ID to transition"`
+	AgentID         string   `json:"agent_id,omitempty" jsonschema:"wait without polling for any session belonging to this agent ID to transition"`
+	Assignee        string   `json:"assignee,omitempty" jsonschema:"wait without polling for any task assigned to this agent ID to transition"`
+	ParentID        string   `json:"parent_id,omitempty" jsonschema:"wait without polling for any child task under this parent session ID to transition"`
+	Until           []string `json:"until,omitempty" jsonschema:"target session statuses to wake on (default: waiting, done, error, closed)"`
+	AfterEventID    int64    `json:"after_event_id,omitempty" jsonschema:"only match session transitions strictly after this audit event_id (prevents lost wakeups)"`
+	OnErrorIncrease bool     `json:"on_error_increase,omitempty" jsonschema:"also wake immediately if a matching session's error_count increases"`
+	YieldMS         int      `json:"yield_ms,omitempty" jsonschema:"milliseconds to wait before returning (1-60000; default 15000 for cell_id, 30000 for session wait)"`
+	Terminate       bool     `json:"terminate,omitempty" jsonschema:"when true with cell_id, immediately cancel the running cell and all its in-flight sub-operations"`
 }
 
 func runToolSpec(m *Managed, defaultWire string) toolSpec {
@@ -310,7 +320,7 @@ func runToolSpec(m *Managed, defaultWire string) toolSpec {
 					}
 				}
 				res, err := m.runtime.Run(ctx, jsrt.RunOptions{
-					SessionID:      sid,
+					SessionID:      jsrt.CallerSessionID(audit.CallMetaFromContext(ctx).CallerID, sid),
 					Title:          strings.TrimSpace(in.Title),
 					DoneTitle:      strings.TrimSpace(in.DoneTitle),
 					Code:           in.Code,
@@ -339,33 +349,76 @@ func waitToolSpec(m *Managed, defaultWire string) toolSpec {
 	waitTool := inputTool[waitInput](
 		tool(
 			"wait",
-			"Wait for or cancel running cell",
-			"Await completion, collect incremental output/images, or cancel a running cell_id returned by run.",
+			"Wait for cell or cross-agent session",
+			"Unified blocking primitive. Pass cell_id to await/cancel a running run or capability cell, OR pass session_id/agent_id/assignee/parent_id to block with zero polling until a peer agent's session reaches waiting/done/error.",
 			true, false, false, true,
 		),
-		func(schema *jsonschema.Schema) {
-			schema.Required = []string{"cell_id"}
-		},
+		func(*jsonschema.Schema) {},
 	)
 	return toolSpec{
 		name:     "wait",
 		readOnly: true,
 		register: func(s *mcp.Server) {
 			mcp.AddTool(s, waitTool, func(ctx context.Context, req *mcp.CallToolRequest, in waitInput) (*mcp.CallToolResult, any, error) {
-				sid, _, _, _, _ := resolveCaller(ctx, m, req.Session, defaultWire, "")
-				meta := audit.CallMetaFromContext(ctx)
-				enforce := meta.Policy != nil || meta.ReadOnly
-				res, err := m.runtime.Wait(ctx, jsrt.WaitOptions{
-					CellID:         strings.TrimSpace(in.CellID),
-					YieldMS:        in.YieldMS,
-					Terminate:      in.Terminate,
-					SessionID:      sid,
-					EnforceSession: enforce,
+				cellID := strings.TrimSpace(in.CellID)
+				sessionID := strings.TrimSpace(in.SessionID)
+				agentID := strings.TrimSpace(in.AgentID)
+				assignee := strings.TrimSpace(in.Assignee)
+				parentID := strings.TrimSpace(in.ParentID)
+				hasSessionFilter := sessionID != "" || agentID != "" || assignee != "" || parentID != ""
+
+				if cellID == "" && !hasSessionFilter {
+					return nil, nil, errors.New("wait requires cell_id or one of session_id, agent_id, assignee, parent_id")
+				}
+				if cellID != "" && hasSessionFilter {
+					return nil, nil, errors.New("wait cannot combine cell_id with session wait filters")
+				}
+
+				if cellID != "" {
+					sid, _, _, _, _ := resolveCaller(ctx, m, req.Session, defaultWire, "")
+					meta := audit.CallMetaFromContext(ctx)
+					enforce := meta.CallerID == "" && (meta.Policy != nil || meta.ReadOnly)
+					res, err := m.runtime.Wait(ctx, jsrt.WaitOptions{
+						CellID:         cellID,
+						YieldMS:        in.YieldMS,
+						Terminate:      in.Terminate,
+						SessionID:      sid,
+						EnforceSession: enforce,
+						CallerID:       meta.CallerID,
+					})
+					if err != nil {
+						return nil, nil, err
+					}
+					return cellResultToMCP(res), nil, nil
+				}
+
+				if m.audit == nil {
+					return nil, nil, errors.New("audit store is unavailable for session wait")
+				}
+				yieldMS := in.YieldMS
+				if yieldMS <= 0 {
+					yieldMS = 30_000
+				}
+				if yieldMS > 60_000 {
+					yieldMS = 60_000
+				}
+				res, err := m.audit.WaitSession(ctx, audit.WaitSessionRequest{
+					SessionID:       sessionID,
+					AgentID:         agentID,
+					Assignee:        assignee,
+					ParentID:        parentID,
+					Until:           in.Until,
+					AfterEventID:    in.AfterEventID,
+					OnErrorIncrease: in.OnErrorIncrease,
+					Timeout:         time.Duration(yieldMS) * time.Millisecond,
 				})
 				if err != nil {
 					return nil, nil, err
 				}
-				return cellResultToMCP(res), nil, nil
+				payload, _ := json.Marshal(res)
+				return &mcp.CallToolResult{
+					Content: []mcp.Content{&mcp.TextContent{Text: string(payload)}},
+				}, nil, nil
 			})
 		},
 	}

@@ -101,6 +101,36 @@ func (e *Engine) CloseSession(ctx context.Context, sessionID string) int {
 	return 0
 }
 
+const callerSessionPrefix = "caller/"
+
+// CallerSessionID keeps a verified remote caller's execution state separate
+// from untrusted task labels and from other callers' VMs.
+func CallerSessionID(callerID, sessionID string) string {
+	if callerID == "" {
+		return sessionID
+	}
+	return callerSessionPrefix + callerID + "/" + sessionID
+}
+
+// CloseTaskSessions is the local operator's cleanup for one displayed task ID.
+func (e *Engine) CloseTaskSessions(ctx context.Context, id string) int {
+	e.mu.Lock()
+	keys := []string{id}
+	for key := range e.sessions {
+		if scoped, ok := strings.CutPrefix(key, callerSessionPrefix); ok {
+			if _, task, found := strings.Cut(scoped, "/"); found && task == id {
+				keys = append(keys, key)
+			}
+		}
+	}
+	e.mu.Unlock()
+	count := 0
+	for _, key := range keys {
+		count += e.CloseSession(ctx, key)
+	}
+	return count
+}
+
 func (e *Engine) reaperLoop() {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
@@ -168,7 +198,7 @@ func (e *Engine) getOrCreateVM(sessionID string) (*sessionVM, error) {
 			go old.close()
 		}
 	}
-	vm := newSessionVM(e.ctx, sessionID, e.deps)
+	vm := newSessionVM(e.ctx, sessionID, e.deps, e)
 	e.sessions[sessionID] = vm
 	return vm, nil
 }
@@ -226,7 +256,8 @@ func (e *Engine) Wait(ctx context.Context, opts WaitOptions) (CellResult, error)
 	e.mu.Lock()
 	entry := e.cells[opts.CellID]
 	e.mu.Unlock()
-	if entry == nil || (opts.EnforceSession && opts.SessionID != "" && entry.cell.sessionID != opts.SessionID) {
+	if entry == nil || opts.CallerID != "" && !strings.HasPrefix(entry.cell.sessionID, CallerSessionID(opts.CallerID, "")) ||
+		opts.EnforceSession && opts.SessionID != "" && entry.cell.sessionID != opts.SessionID {
 		return CellResult{}, fmt.Errorf("cell %q was not found or has expired", opts.CellID)
 	}
 	cell := entry.cell
@@ -268,6 +299,8 @@ func (e *Engine) Wait(ctx context.Context, opts WaitOptions) (CellResult, error)
 type sessionVM struct {
 	sessionID string
 	deps      Dependencies
+	engine    *Engine
+	policy    *scopePolicy
 	vm        *goja.Runtime
 
 	// activeCell tracks the currently executing async cell on the VM goroutine
@@ -288,13 +321,19 @@ type sessionVM struct {
 	stopTimersFn func()
 }
 
-func newSessionVM(parent context.Context, sessionID string, deps Dependencies) *sessionVM {
+func newSessionVM(parent context.Context, sessionID string, deps Dependencies, engine *Engine) *sessionVM {
+	return newScopedSessionVM(parent, sessionID, deps, engine, nil)
+}
+
+func newScopedSessionVM(parent context.Context, sessionID string, deps Dependencies, engine *Engine, policy *scopePolicy) *sessionVM {
 	ctx, cancel := context.WithCancel(parent)
 	vm := goja.New()
 	vm.SetFieldNameMapper(goja.TagFieldNameMapper("json", true))
 	s := &sessionVM{
 		sessionID: sessionID,
 		deps:      deps,
+		engine:    engine,
+		policy:    policy,
 		vm:        vm,
 		ctx:       ctx,
 		cancel:    cancel,

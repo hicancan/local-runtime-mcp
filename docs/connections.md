@@ -2,109 +2,57 @@
 
 **English** · [简体中文](connections.zh-CN.md)
 
-One `lrmcp` process owns one Runtime Host. Its MCP entry points publish the same 23 built-in tools (including `agent_report`) plus owner-registered capabilities, and share process sessions, browser targets, filesystem coordination, desktop control, and the embedded SQLite WAL + FTS5 audit log (`lrmcp ui` / `lrmcp audit`).
+Local and remote MCP clients reach the same running lrmcp host. MCP provides `run`, `wait`, and `session`, plus saved workflow tools subject to the caller's policy. The host shares its browser instances, process sessions, and desktop coordination. Studio and `lrmcp audit` show local activity.
 
-## Select transport and remote wires
+## Start the host and manage tunnels
 
 ```powershell
-# Local MCP clients (auto-starts detached daemon when local.token is set)
-./lrmcp.exe serve --transport stdio
-
-# Background daemon lifecycle & status
 ./lrmcp.exe start
-./lrmcp.exe status
-./lrmcp.exe stop
-
-# Hot-plug remote wires live onto the running daemon (0 restart!)
-./lrmcp.exe tunnel up openai --ttl 2h
 ./lrmcp.exe tunnel up cloudflare
-./lrmcp.exe tunnel up http
+./lrmcp.exe tunnel up openai --ttl 2h
+./lrmcp.exe tunnel status
 ./lrmcp.exe tunnel down openai
-./lrmcp.exe tunnel down all
-
-# Live per-wire remote boundaries (broadcasts tools/list_changed)
-./lrmcp.exe grant remote openai --read-only
 ```
 
-Remote wires are hot-pluggable and independent. Provider credentials saved in `local-runtime-mcp.yaml` stay idle until that wire is attached (via CLI or the browser extension `L` panel). An OpenAI wire creates its private loopback HTTP origin; `http` and `cloudflare` use the configured public-facing loopback origin (`127.0.0.1:9316`). Both remote wires and all local `stdio` clients share one Host.
+In a local MCP client's settings, use `lrmcp serve --transport stdio --agent workstation` as the launch command.
 
-Each wire owns its connection lifetime. A wire's failure is recorded in `lrmcp status` while local clients and surviving wires continue unaffected. `lrmcp stop` (or `Ctrl+C` in foreground `lrmcp daemon`) gracefully detaches every wire and shuts down the Host. Recovery restores delivery; retrying a machine action remains a deliberate client decision.
+Tunnels can start or stop while local clients stay attached. Cloudflare forwards to the public-facing loopback HTTP origin, normally `127.0.0.1:9316`. OpenAI uses a separate private loopback endpoint. Use `lrmcp stop` to shut down the host and its tunnels together.
 
-## Credential roles
+Configure providers in `local-runtime-mcp.yaml`. Studio's tunnel settings show their runtime state and lease. The external access page manages callers and their bindings. Closing a tunnel preserves caller policies and credential state. Opening it restores connectivity for bindings that remain authorized.
 
-| Credential | Used by | Authority |
-| --- | --- | --- |
-| OpenAI tunnel ID and API key | OpenAI forwarding client | Connect the configured OpenAI tunnel |
-| Cloudflare tunnel token | `cloudflared` | Connect the configured Cloudflare tunnel |
-| HTTP Bearer token | MCP client in Bearer mode | Call the full runtime tool surface |
-| OAuth client ID and secret | Registered MCP client's OAuth flow | Identify and authenticate that client |
-| Owner approval key | Machine operator on the consent page | Approve the requested runtime access |
-| OAuth access and refresh tokens | Authorized MCP client | Call or renew access to the runtime |
-| Browser bridge token | Installed Chromium extension | Connect that profile to the local bridge |
+## Credentials and caller policy
 
-These values are stored beside the executable where persistent storage is needed. The setup commands generate OAuth credentials locally. Keep the configuration, generated extension settings, terminal output, and removable media private.
+| Credential | Role |
+| --- | --- |
+| Cloudflare Tunnel Token | Allows the local `cloudflared` companion to connect the managed tunnel. |
+| OpenAI Tunnel ID and API key | Allow the local forwarding client to connect the configured OpenAI tunnel. |
+| Named Bearer token | Identifies a specific caller binding to the public HTTP origin. |
+| OAuth client ID and secret | Authenticate the registered MCP client during token exchange. |
+| OAuth owner approval key | Confirms the operator's consent on lrmcp's authorization page. |
+| OAuth access and refresh tokens | Carry or renew an authorized client's access. |
+| Local client or browser bridge token | Authenticates the corresponding local app or installed extension. |
 
-## Gemini setup
+Several callers can use the same Cloudflare tunnel with distinct credentials. A caller can have several bindings that share one tool policy. Assign the native OpenAI entry point to the caller it represents. Audit display labels identify sessions for inspection.
 
-1. Configure a Cloudflare managed tunnel and a public hostname such as `mcp.example.com`. Route the entire hostname to the loopback origin, normally `http://127.0.0.1:9316`, so the MCP path and OAuth discovery, consent, and token paths are reachable.
-2. Set `http.public_host` and `cloudflare.tunnel_token` in the executable's `local-runtime-mcp.yaml`.
-3. In Gemini's custom MCP connection dialog, enter `https://mcp.example.com/mcp`, expand the additional settings, and copy the redirect URI supplied by Gemini.
-4. Register that exact URI locally:
+## Register an OAuth MCP client
 
-   ```powershell
-   ./lrmcp.exe setup oauth --client-name gemini --redirect-uri "https://<copied-callback-host>/<copied-callback-path>"
-   ./lrmcp.exe setup oauth --client-name gemini --show
-   ```
-
-5. Enter the generated client ID and client secret in Gemini's OAuth fields. Retain the owner approval key for the consent step. Setup selects `http.auth: oauth`; credentials remain in the adjacent configuration.
-6. Hot-plug Cloudflare alone or both remote wires onto the running daemon:
+1. Route the entire Cloudflare hostname to the configured HTTP origin. MCP and OAuth discovery, consent, and token routes use the same hostname. Set `http.public_host` and `cloudflare.tunnel_token` in the runtime configuration.
+2. Enter `https://mcp.example.com/mcp` as the client's MCP URL and obtain its OAuth callback URI.
+3. Register the exact URI locally. Repeat `--redirect-uri` to permit additional callbacks for the same registered client.
 
    ```powershell
-   ./lrmcp.exe tunnel up cloudflare
-   # optional: ./lrmcp.exe tunnel up openai
+   ./lrmcp.exe setup oauth --client-name workstation --redirect-uri "https://<client-host>/<oauth-callback>"
    ```
 
-7. Continue the client's connection flow. On Local Runtime's consent page, verify the public hostname, registered client, and requested access, then approve using the owner approval key. The browser returns through the registered callback to the client application; token exchange and tool discovery complete the connection.
-8. Confirm the client discovers the 23 built-in tools and any capabilities enabled by the owner. Start with read-only version, browser status, and file metadata checks before testing side effects.
+4. Enter the generated client ID and secret in the client. Check its caller policy and binding in Studio. On lrmcp's consent page, check the hostname and client identity and provide the owner approval key.
+5. Verify the connection with a tool allowed by the caller policy.
 
-### Multi-client cloud access alongside OAuth
-
-When multiple remote workers share the same Cloudflare Tunnel (`https://<public_host>/mcp`), mint one or more named Bearer tokens under `grants.remote.tokens` (which coexist cleanly with `http.auth: oauth` while preserving strict OAuth isolation against legacy `http.bearer_token`):
-
-```powershell
-./lrmcp.exe setup remote-token --id worker-1
-./lrmcp.exe setup remote-token --id worker-ro --read-only
-```
-
-Remote callers send `Authorization: Bearer <token>` and may optionally attach `X-LRMCP-Agent: <sub-id>` so every concurrent worker gets its own live timeline in `lrmcp ui` and `lrmcp audit`.
-
-The callback URI must match exactly, including its path and any query component. Repeat `--redirect-uri` to register multiple permitted callbacks for one named client. Running setup again for the same name adds its callbacks while keeping existing credentials. The client name is its client ID; the default is `gemini`. Registration and `--show` display that client's credentials locally.
-
-Local protocol tests validate the OAuth implementation. Acceptance in Gemini additionally depends on its current host integration, the account's access to custom apps, the copied callback, and public routing; confirm those conditions in the actual client.
+Clients can also use a named binding alongside OAuth on the same gateway. Issue a token with `lrmcp setup remote-token --id worker-ro --read-only` and send it as `Authorization: Bearer <token>` from the client. Keep issuance output private. Provider credentials remain on the machine that runs the tunnel.
 
 ## Authorization lifecycle
 
-The public origin supports a selected Bearer or OAuth mode. OAuth uses Authorization Code flow, S256 PKCE, exact callback matching, owner approval, and rotating refresh tokens. OpenAI's private-hop credential is generated for the running process and stays independent of public authentication.
+OAuth uses Authorization Code with S256 PKCE, exact callback matching, owner consent, and rotating refresh tokens. Pending consent and authorization codes stay in memory. Active grants are saved as SHA-256 token digests in `lrmcp-oauth-grants.json`. A grant can survive a restart and expires after 30 days without a refresh. Client credentials and the owner approval key remain in the adjacent configuration.
 
-OAuth grants access to the full machine-control surface with the permissions of the account running `lrmcp`. Resource IDs and desktop ownership coordinate work inside that shared authority. For separate security boundaries, run separate OS accounts or machines.
+The caller's policy determines the allowed operations. Workflow-only policies allow the selected workflows. An empty list permits none. Bindings can be disabled independently of their transports.
 
-Authorization codes and pending consent tickets remain in memory only. Active OAuth access and refresh grant families are persisted atomically alongside the configuration as SHA-256 digests (`lrmcp-oauth-grants.json`, mode `0600`, zero plaintext tokens on disk) with a sliding 30-day inactivity window, so binary upgrades, daemon restarts, and tunnel reconnects never force clients to re-authorize. Rotating `owner_token`, rotating a client's `client_secret`, or deleting `lrmcp-oauth-grants.json` immediately invalidates the affected persisted grants. Registered client credentials and the owner approval key remain in the portable YAML.
-
-## Cross-provider acceptance
-
-Use one client connected through OpenAI and another through Cloudflare to test the shared Host. Run individual tool calls and record each result and time. Keep credentials, control tokens, screenshots, and private page contents out of the report.
-
-| Check | Evidence |
-| --- | --- |
-| Same runtime | Both clients obtain the same executable version and tool catalog. |
-| Shared process registry | Client A starts a short asynchronous process with a distinctive marker and shares only its `session_id` with B. B reads it with `process_continue` using an explicit cursor; A can still reread the retained output. |
-| Shared browser registry | Both clients see the same connected browser instance IDs and can select distinct instances or existing tabs explicitly. |
-| Shared desktop coordination | A acquires control with a test label. While A holds it, B's acquire reports busy with A's label. A releases only its own control token. |
-| Independent process work | The [two-conversation prompts](concurrency-acceptance.zh-CN.md) produce overlapping process time windows with distinct markers and complete cursor-collected output. |
-| Native image result | Compare image blocks and structured metadata separately; an image MIME or dimensions alone do not establish that the host delivered pixels to its model. |
-
-The cross-client process read demonstrates a shared registry. Tenant isolation requires a separate OS account or machine. Each test client cleans up only the process or desktop control it acquired. A missing browser profile or inaccessible image path is reported as uncovered.
-
-## Multiple machines
-
-Run a separate Host on each machine and give each a distinct connection identity and public address. Each machine owns its own process sessions, browser profiles, and interactive desktop. Cloudflare replicas of one tunnel serve interchangeable origins; use distinct tunnels or explicit routes when origins represent different machines with independent resource IDs.
+For cross-client acceptance, use the [concurrency exercise](concurrency-acceptance.zh-CN.md). Use distinct hosts and routes when connecting independent machines. Process and browser handles belong to the host that issued them.

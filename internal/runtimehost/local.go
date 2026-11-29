@@ -3,6 +3,7 @@ package runtimehost
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,27 +50,74 @@ func validateGrantsAndCredentials(cfg *config.Config) error {
 		}
 	}
 
-	seenRemoteTokens := map[string]bool{}
-	for _, rt := range cfg.Grants.Remote.Tokens {
-		if !config.ValidClientID(rt.ID) || seenRemoteTokens[rt.ID] {
-			return fmt.Errorf("remote tokens require unique lowercase identifiers: %q", rt.ID)
+	callers := make(map[string]bool, len(cfg.Grants.Remote.Callers))
+	for _, c := range cfg.Grants.Remote.Callers {
+		if !config.ValidClientID(c.ID) || callers[c.ID] {
+			return fmt.Errorf("remote callers require unique lowercase identifiers: %q", c.ID)
 		}
-		seenRemoteTokens[rt.ID] = true
-		if len(rt.Token) < 32 || strings.ContainsAny(rt.Token, " \t\r\n") {
-			return fmt.Errorf("remote token %q must contain at least 32 characters without whitespace", rt.ID)
+		callers[c.ID] = true
+	}
+	clients := make(map[string]bool, len(cfg.HTTP.OAuth.Clients))
+	for _, c := range cfg.HTTP.OAuth.Clients {
+		clients[c.ID] = true
+	}
+	bindings := make(map[string]bool, len(cfg.Grants.Remote.Bindings))
+	digests := make(map[string]string)
+	for _, b := range cfg.Grants.Remote.Bindings {
+		if b.ID == "" || b.ID != b.Kind+":"+b.Subject || !callers[b.CallerID] || bindings[b.ID] {
+			return fmt.Errorf("invalid or duplicate remote binding %q", b.ID)
+		}
+		bindings[b.ID] = true
+		if b.Kind == config.RemoteOpenAI {
+			if b.Channel != "openai" || b.Subject != "openai" {
+				return fmt.Errorf("remote binding %q must identify the OpenAI tunnel endpoint", b.ID)
+			}
+			continue
+		}
+		if b.Channel != cfg.RemoteChannel() {
+			return fmt.Errorf("remote binding %q requires the configured %s HTTP ingress", b.ID, cfg.RemoteChannel())
+		}
+		switch b.Kind {
+		case config.RemoteOAuth:
+			if cfg.HTTP.Auth != "oauth" || !clients[b.Subject] {
+				return fmt.Errorf("remote binding %q requires a registered OAuth client", b.ID)
+			}
+		case config.RemoteBearer:
+			if !config.ValidClientID(b.Subject) {
+				return fmt.Errorf("remote binding %q has an invalid token ID", b.ID)
+			}
+			digest := b.Digest()
+			if b.Subject == config.PublicBearer {
+				if !config.ValidRemoteToken(cfg.HTTP.BearerToken) {
+					return fmt.Errorf("remote binding %q requires a configured HTTP bearer credential", b.ID)
+				}
+				digest = config.RemoteTokenDigest(cfg.HTTP.BearerToken)
+			}
+			if _, err := hex.DecodeString(digest); err != nil || len(digest) != 64 {
+				return fmt.Errorf("remote binding %q requires a SHA-256 credential digest or configured token", b.ID)
+			}
+			if existing, duplicate := digests[digest]; duplicate {
+				return fmt.Errorf("remote bindings %q and %q require distinct credentials", existing, b.ID)
+			}
+			digests[digest] = b.ID
+		default:
+			return fmt.Errorf("remote binding %q has an invalid kind", b.ID)
 		}
 	}
-
 	// Every configured credential across every plane and client must be distinct.
 	credentials := map[string]string{}
 	claim := func(role, value string) error {
 		if value == "" {
 			return nil
 		}
-		if existing, duplicate := credentials[value]; duplicate {
+		digest := config.RemoteTokenDigest(value)
+		if existing := digests[digest]; existing != "" && !(role == "http.bearer_token" && existing == "bearer:"+config.PublicBearer) {
 			return fmt.Errorf("credential for %s must be independent of %s", role, existing)
 		}
-		credentials[value] = role
+		if existing, duplicate := credentials[digest]; duplicate {
+			return fmt.Errorf("credential for %s must be independent of %s", role, existing)
+		}
+		credentials[digest] = role
 		return nil
 	}
 	for _, pair := range [][2]string{
@@ -94,11 +142,6 @@ func validateGrantsAndCredentials(cfg *config.Config) error {
 			return err
 		}
 	}
-	for _, rt := range cfg.Grants.Remote.Tokens {
-		if err := claim("grants.remote.tokens."+rt.ID, rt.Token); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
@@ -111,10 +154,14 @@ func findClientByToken(clients []config.ClientGrant, bearer string) (config.Clie
 	if bearer == "" {
 		return config.ClientGrant{}, false
 	}
+	now := time.Now().Unix()
 	var matched config.ClientGrant
 	found := false
 	for _, client := range clients {
 		if len(client.Token) == len(bearer) && subtle.ConstantTimeCompare([]byte(client.Token), []byte(bearer)) == 1 {
+			if client.Disabled || (client.ExpiresAt > 0 && now > client.ExpiresAt) {
+				continue
+			}
 			matched = client
 			found = true
 		}
@@ -124,9 +171,13 @@ func findClientByToken(clients []config.ClientGrant, bearer string) (config.Clie
 
 func localCapabilitiesHandler(clients []config.ClientGrant, registry *capability.Registry, status func() browser.Status, store *audit.Store) http.Handler {
 	copied := append([]config.ClientGrant(nil), clients...)
+	return localCapabilitiesHandlerDynamic(func() []config.ClientGrant { return copied }, registry, status, store)
+}
+
+func localCapabilitiesHandlerDynamic(clientsFn func() []config.ClientGrant, registry *capability.Registry, status func() browser.Status, store *audit.Store) http.Handler {
 	authenticate := func(w http.ResponseWriter, r *http.Request) (config.ClientGrant, bool) {
 		provided, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		client, ok := findClientByToken(copied, provided)
+		client, ok := findClientByToken(clientsFn(), provided)
 		if !bearer || !ok {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="local-runtime-capabilities"`)
 			writeLocalCapabilityError(w, http.StatusUnauthorized, "unauthorized", "A valid local client token is required.")

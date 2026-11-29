@@ -111,6 +111,11 @@ func TestCommandGroupsRejectUnknownMembers(t *testing.T) {
 func TestGrantRemotePersistsOffline(t *testing.T) {
 	root := t.TempDir()
 	executable := filepath.Join(root, "lrmcp.exe")
+	cfg := config.Default()
+	cfg.OpenAI.TunnelID = "test-provider-entry"
+	if _, err := config.Save(filepath.Join(root, config.FileName), cfg); err != nil {
+		t.Fatal(err)
+	}
 	var out, errBuf bytes.Buffer
 	if err := run(context.Background(), []string{"grant", "remote", "openai", "--read-only", "--tool", "filesystem_read_text"}, strings.NewReader(""), &out, &errBuf, executable); err != nil {
 		t.Fatalf("grant remote failed: %v (%s)", err, errBuf.String())
@@ -119,7 +124,8 @@ func TestGrantRemotePersistsOffline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !saved.Grants.Remote.OpenAI.ReadOnly || len(saved.Grants.Remote.OpenAI.Tools) != 1 || saved.Grants.Remote.OpenAI.Tools[0] != "filesystem_read_text" {
+	callers := saved.Grants.Remote.Callers
+	if len(callers) != 1 || !callers[0].ReadOnly || len(callers[0].Tools) != 1 || callers[0].Tools[0] != "filesystem_read_text" {
 		t.Fatalf("unexpected persisted remote grant: %+v", saved.Grants.Remote)
 	}
 }
@@ -162,7 +168,7 @@ func TestBrowserSetupUsesPortablePaths(t *testing.T) {
 	}
 }
 
-func TestSetupRemoteTokenPersistsAndShows(t *testing.T) {
+func TestSetupRemoteTokenPersistsOnlyDigest(t *testing.T) {
 	root := t.TempDir()
 	executable := filepath.Join(root, "lrmcp.exe")
 	var out, errBuf bytes.Buffer
@@ -182,15 +188,12 @@ func TestSetupRemoteTokenPersistsAndShows(t *testing.T) {
 		t.Fatalf("unexpected remote-token output: %+v", created)
 	}
 	cfg, err := config.Load(filepath.Join(root, config.FileName))
-	if err != nil || len(cfg.Grants.Remote.Tokens) != 1 || cfg.Grants.Remote.Tokens[0].Token != created.Token {
-		t.Fatalf("remote token not persisted cleanly: %+v (%v)", cfg.Grants.Remote.Tokens, err)
+	if err != nil || len(cfg.Grants.Remote.Bindings) != 1 || cfg.Grants.Remote.Bindings[0].CredentialDigest != config.RemoteTokenDigest(created.Token) {
+		t.Fatalf("remote token digest not persisted cleanly (%v)", err)
 	}
 	out.Reset()
-	if err := run(context.Background(), []string{"setup", "remote-token", "--id", "astra-1", "--show"}, strings.NewReader(""), &out, &errBuf, executable); err != nil {
-		t.Fatalf("setup remote-token --show failed: %v", err)
-	}
-	if !strings.Contains(out.String(), created.Token) {
-		t.Fatalf("--show omitted token: %s", out.String())
+	if err := run(context.Background(), []string{"setup", "remote-token", "--id", "astra-1", "--show"}, strings.NewReader(""), &out, &errBuf, executable); err == nil || strings.Contains(out.String(), created.Token) {
+		t.Fatal("one-time issued credential could be shown again")
 	}
 }
 

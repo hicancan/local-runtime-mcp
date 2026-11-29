@@ -2,7 +2,7 @@
 
 # Local Runtime MCP (`lrmcp`)
 
-**One single-binary daemon for local & cloud MCP clients — stateful concurrent JS orchestration, native browser-level Chrome DevTools (CDP + `Tracing.start`), atomic OS control, and Windows UI Automation through 4 orthogonal primitives.**
+**One single-binary daemon for local & cloud MCP clients — stateful concurrent JS orchestration, reusable Git-versioned workflows, unified external access control, native Chrome DevTools (CDP + `Tracing.start`), and Windows UI Automation through 3 orthogonal primitives.**
 
 [![Release](https://img.shields.io/github/v/release/hicancan/local-runtime-mcp?style=flat-square)](https://github.com/hicancan/local-runtime-mcp/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/hicancan/local-runtime-mcp/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/hicancan/local-runtime-mcp/actions/workflows/ci.yml)
@@ -13,7 +13,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-[Why `lrmcp`](#why-lrmcp) · [Architecture](#architecture) · [4 Primitives](#the-4-orthogonal-primitives) · [Quick Start](#quick-start) · [Remote Tunnels](#remote-tunnels--oauth) · [Web & App MCP](#web-mcp--app-mcp-compilation) · [Activity Studio](#activity-studio--audit) · [Security](#security-privacy-and-license)
+[Why `lrmcp`](#why-lrmcp) · [Architecture](#architecture) · [3 Primitives](#the-3-orthogonal-primitives) · [Quick Start](#quick-start) · [Remote Tunnels](#remote-tunnels--oauth) · [Workflows & Access](#workflows--external-access) · [Activity Studio](#activity-studio--audit) · [Security](#security-privacy-and-license)
 
 </div>
 
@@ -23,16 +23,16 @@
 
 Most MCP setups scatter 30+ flat single-step tools across separate per-IDE Node/Python subprocesses: every click, file read, and network check costs an LLM round-trip, dumps megabytes of raw DOM into context, and re-prompts your browser for remote debugging every time a client restarts.
 
-`lrmcp` collapses the entire stack into **one portable, zero-dependency Go binary** (`~33 MB`, embedded Rust Windows UIA worker + SQLite WAL/FTS5 audit engine + local Activity Studio) and **4 orthogonal primitives**:
+`lrmcp` runs in one portable Go binary with an embedded Windows UIA worker, a SQLite audit store, and a local Studio. It exposes three built-in MCP primitives and any workflows explicitly available to the caller.
 
-| Capability | Traditional Flat MCP / `chrome-devtools-mcp` | `lrmcp` (v18) |
+| Capability | Traditional Flat MCP / `chrome-devtools-mcp` | `lrmcp` (v19) |
 | --- | --- | --- |
-| **Tool surface** | 25–40 flat tools; large schemas & serial round-trips | **4 orthogonal primitives** (`run`, `wait`, `session`, `capability_propose`) + owner-approved site/app protocols |
+| **Tool surface** | 25–40 flat tools; large schemas & serial round-trips | **3 orthogonal primitives** (`run`, `wait`, `session`) + Git-versioned reusable `workflows/` |
 | **Concurrency & state** | 1 step per turn; intermediate data bloats LLM context | **Persistent per-session JS VM** (`Promise.allSettled`, AST top-level persistence, REPL auto-return) — filter in memory, return only answers |
-| **Browser & DevTools** | Per-client `npx`/Node subprocess; re-prompts on reconnect; extension `chrome.debugger` banner conflicts | **One shared browser-root CDP WebSocket** (`DevToolsActivePort`): approve once, share across every local & cloud client. Full DevTools + **browser-process `Tracing.start`** + Web Performance API + **-77.8% AX incremental diff** |
-| **Companion extension** | Heavy debugger scheduler | **Slim zero-`debugger` extension (~790L TS)** strictly for Web Bridge, owner `L` approval panel, and native `tabGroups` |
-| **OS + Desktop + Cloud** | Browser-only, local stdio only | Native `proc` (pipe/PTY), SHA-256 atomic `fs`, `img`, Rust Windows WGC + UIA `desktop`, plus hot-plug **OpenAI & Cloudflare Tunnels** |
-| **Governance & telemetry** | No cross-client audit; orphan browser tabs | Embedded **SQLite WAL + FTS5 audit**, local `/ui` Activity Studio, `session(done)` auto-closes temp tabs, **zero external telemetry** |
+| **Browser & DevTools** | Per-client `npx`/Node subprocess; re-prompts on reconnect; extension `chrome.debugger` banner conflicts | **One shared browser-root CDP WebSocket** (`DevToolsActivePort`): approve once, share across every local & cloud client. Full DevTools + **browser-process `Tracing.start`** + Web Performance API + zoom-aware element capture + **-77.8% AX incremental diff** |
+| **Companion extension** | Heavy debugger scheduler | Web Bridge, current-site access, and native `tabGroups` through a slim extension |
+| **OS + Desktop + Cloud** | Browser-only, local stdio only | Native `proc` (pipe/PTY), SHA-256 atomic text & binary `fs`, `img`, Rust Windows WGC + UIA `desktop`, plus hot-plug **OpenAI & Cloudflare Tunnels** |
+| **Governance & task bus** | No cross-client audit; polling loops; orphan tabs | Embedded **SQLite WAL + FTS5 audit & cross-agent task channel** (`session` delegation + zero-poll `wait`), local `/ui` Activity Studio, `session(done)` auto-closes temp tabs, **zero external telemetry** |
 
 ---
 
@@ -44,28 +44,28 @@ One detached user-session daemon owns the OS runtime (`127.0.0.1:9317`), the nat
 flowchart TB
     subgraph Callers["1. Unified Clients (Same Protocol · Distinct Wires & Grants)"]
         Local["Local Clients<br/>IDE / CLI / WSL<br/>stateless stdio proxy → :9317"]
-        Cloud["Cloud Clients<br/>ChatGPT / Gemini / Remote<br/>hot-plug OpenAI & Cloudflare → :9316"]
-        Scoped["Scoped Apps & Owner<br/>Named Bearer Tokens · Local /ui"]
+        Cloud["Remote callers<br/>OpenAI Tunnel or Cloudflare → :9316<br/>Authentication and caller policy"]
+        Scoped["Scoped local clients and owner<br/>App tokens · Local /ui"]
     end
 
     subgraph Runtime["2. Single Detached Daemon (lrmcp)  ⇄  Slim Extension"]
         direction LR
         subgraph Daemon["lrmcp Go Single Binary (User-Session Resident)"]
-            MCP["4 Orthogonal Primitives<br/>run · wait · session · capability_propose<br/>+ Approved Web / App MCP Tools"]
+            MCP["3 Built-in Primitives<br/>run · wait · session<br/>+ Authorized workflow tools"]
             VM["Stateful Concurrent JS VM (Goja AST)<br/>Cross-turn variables · Promise.allSettled<br/>Strict snake_case · help() · Web globals"]
             CDP["Native Browser-Root CDP Engine<br/>Single shared WS · Zero-race open<br/>AX Diff · Network · CSS · Tracing.start"]
             GOV["Governance & Audit<br/>SQLite WAL + FTS5 · /ui Studio<br/>Auto tab cleanup · Read-only grants"]
             MCP --> VM
             VM --> CDP
-            VM -. telemetry .-> GOV
+            VM -. local audit .-> GOV
         end
-        Ext["Slim Extension (~790L TS · Zero debugger)<br/>1. Web Bridge (:9315 zero-secret page calls)<br/>2. Owner L Approval Panel<br/>3. Native Tab Groups"]
+        Ext["Browser Extension<br/>Web Bridge (:9315) · Site Access · Tab Groups"]
         Daemon <-->|":9315 loopback WS+HTTP"| Ext
     end
 
     subgraph World["3. Symmetric Capability Worlds (Explore → Compile → Reuse)"]
-        OS["OS & Desktop World<br/>Explore: proc · fs · desktop (Rust UIA) · img<br/>Compiled: App MCP (capabilities/&lt;app&gt;/)"]
-        Browser["Real Chromium Profiles (Your Active Logins)<br/>Explore + DevTools: Direct CDP (9222/57419)<br/>Compiled: Web MCP (capabilities/&lt;site&gt;/)"]
+        OS["OS & Desktop<br/>proc · fs · desktop (Rust UIA) · img"]
+        Browser["Chromium Profiles<br/>Direct browser-level CDP"]
     end
 
     Local --> MCP
@@ -78,14 +78,13 @@ flowchart TB
 
 ---
 
-## The 4 Orthogonal Primitives
+## The 3 Orthogonal Primitives
 
 | Primitive | Purpose |
 | --- | --- |
-| **`run(title, code, done_title?, yield_ms?, max_output_bytes?)`** | Execute async JavaScript in this session's persistent VM with full concurrent access to `proc`, `fs`, `browser`, `desktop`, `img`, `caps`, `emitImage`, `print`, `sleep`, `help()`, and Web globals (`URL`, `URLSearchParams`, `atob`, `btoa`, `setTimeout`, embedded-`tzdata` `Intl.DateTimeFormat` & `Date.toLocale*String`). Top-level `let`/`const`/`var`/`function`/`class` persist across turns; bare final expressions auto-return in `cell.value`. |
-| **`wait(cell_id, yield_ms?, terminate?)`** | Collect incremental output/images or cancel any long-running cell cleanly. |
-| **`session(action='start'\|'update'\|'done', ...)`** | Optional for single-shot read-only queries (call `run` directly). For multi-step or browser tasks, opens a named thread in `/ui` and automatically reclaims temporary browser tabs on `done` (unless marked via `tab.markHandoff()`). |
-| **`capability_propose(name, definition, script)`** | Distill a repeatable website workflow explored via `run` into a deterministic Web MCP tool proposal for owner review in the extension's `L` panel. |
+| **`run(title, code, done_title?, yield_ms?, max_output_bytes?)`** | Execute async JavaScript in this session's persistent VM with full concurrent access to `proc`, `fs` (text + binary), `browser`, `desktop`, `img`, `workflows` (`list`/`call`/`save`/`setEnabled`/`delete`), `emitImage`, `print`, `sleep`, `help()`, and Web globals (`URL`, `URLSearchParams`, `atob`, `btoa`, `setTimeout`, embedded-`tzdata` `Intl.DateTimeFormat` & `Date.toLocale*String`). Top-level `let`/`const`/`var`/`function`/`class` persist across turns; bare final expressions auto-return in `cell.value`. |
+| **`wait(cell_id \| session_id / agent_id / assignee / parent_id, ...)`** | Collect incremental output/images or cancel a running `cell_id`, **or** block with zero polling on cross-agent audit sessions until `until` (`waiting`/`done`/`error`) or `on_error_increase` triggers. |
+| **`session(action='start'\|'update'\|'done'\|'get'\|'list', ...)`** | Optional for single-shot read-only queries (call `run` directly). For multi-step or cross-agent workflows, opens/tracks named threads (`cwd`, `parent_id`, `assignee`, `prompt`, `artifacts`), delivers receipts across local and cloud clients, shows clickable local folders in Studio, and automatically reclaims temporary browser tabs on `done` (unless marked via `tab.markHandoff()`). |
 
 ### One Turn, Multi-Domain Concurrency
 
@@ -123,11 +122,11 @@ All SDK options use strict `snake_case` with `DisallowUnknownFields` — mismatc
   - `proc.run(program, args?, { cwd?, env?, stdin?, keep_stdin_open?, timeout_seconds?, max_output_bytes?, max_output_tokens?, yield_time_ms?, io_mode?: "pipe"|"pty", columns?, rows? })`
   - `proc.run({ cmd, shell?: "pwsh"|"cmd"|"bash"|"sh", cwd?, env?, ... })`
   - `proc.continue({ session_id, output_cursor?, stdin?, close_stdin?, terminate?, yield_time_ms? })` · `proc.kill(session_id)`
-- **`fs`** — Path-locked atomic filesystem with optimistic SHA-256 concurrency control:
+- **`fs`** — Path-locked atomic text & binary filesystem with optimistic SHA-256 concurrency control:
   - `fs.list(path, { max_depth?, include_hidden?, max_entries? }?)`
   - `fs.stat(path, { with_sha256? }?)`
-  - `fs.read(path, { start_line?, end_line?, line_count?, max_bytes?, with_sha256? }?)` (1-based inclusive)
-  - `fs.write(path, content, { mode?: "create"|"replace", expected_sha256?, create_parents? }?)`
+  - `fs.read(path, { encoding?: "utf8"|"bytes"|"base64", start_line?, end_line?, line_count?, max_bytes?, with_sha256? }?)` (1-based inclusive)
+  - `fs.write(path, contentOrBytesOrShot, { mode?: "create"|"replace"|"overwrite", expected_sha256?, create_parents? }?)` (accepts `string`, `Uint8Array`, `ArrayBuffer`, `{ base64 }`, or `tab.screenshot()` result directly)
   - `fs.patch(path, [{ before?, old, new, after? }], expected_sha256)`
   - `fs.search(path, query, { regex?, case_sensitive?, include_hidden?, max_results? }?)`
 - **`browser` & `TabHandle`** — Native browser-level CDP (auto-discovers Edge/Chrome `DevToolsActivePort`):
@@ -136,8 +135,8 @@ All SDK options use strict `snake_case` with `DisallowUnknownFields` — mismatc
   - `browser.tab(id)` · `browser.cdp(method, params?, browser_id?)` · `browser.cleanup()`
   - `browser.traceStart({ browser_id?, tab_id?, reload?, ignore_cache?, categories? }?)` · `browser.traceStop(file_path?, browser_id?)` (streams lossless raw trace via `IO.read` + reads exact kernel Web Performance API metrics: `ttfb_ms`, `fcp_ms`, `lcp_ms`, `dcl_ms`, `load_ms`, `cls`)
   - `tab.goto(url)` · `reload()` · `back()` · `forward()` · `close()` · `markHandoff()`
-  - `tab.snapshot({ diff?: true, max_elements?, max_text? }?)` · `tab.screenshot({ full_page?, clip_x?, clip_y?, clip_width?, clip_height? }?)` · `tab.eval(jsOrFn, ...args)` · `tab.cdp(method, params?)`
-  - Semantic locators with auto-wait: `tab.getByRole(role, nameOrOpts?)` · `getByText` · `getByLabel` · `getByPlaceholder` · `locator(css)` → `.click()` / `.doubleClick()` / `.hover()` / `.fill(t)` / `.type(t)` / `.press(k)` / `.select(o)` / `.check(b)` / `.uploadFiles(paths)` / `.waitFor({ timeout_ms? })` / `.nth(i)`
+  - `tab.snapshot({ diff?: true, max_elements?, max_text? }?)` · `tab.screenshot({ full_page?, locator?, padding?, scale?, clip_x?, clip_y?, clip_width?, clip_height? }?)` · `tab.eval(jsOrFn, ...args)` · `tab.cdp(method, params?)`
+  - Semantic locators with auto-wait: `tab.getByRole(role, nameOrOpts?)` · `getByText` · `getByLabel` · `getByPlaceholder` · `locator(css)` → `.click()` / `.doubleClick()` / `.hover()` / `.fill(t)` / `.type(t)` / `.press(k)` / `.select(o)` / `.check(b)` / `.uploadFiles(paths)` / `.screenshot({ padding?, scale? }?)` / `.waitFor({ timeout_ms? })` / `.nth(i)`
   - DevTools: `tab.network({ resource_types?, url_contains?, include_preserved?, failed_only?, limit? }?)` · `tab.networkBody(request_id)` · `tab.console({ levels?, limit? }?)` · `tab.emulate({ width?, height?, mobile?, cpu_throttling_rate?, network_preset?, color_scheme?, reduced_motion?, forced_colors?, user_agent?, geolocation?, extra_headers? })` · `tab.css(selectorOrLoc)` · `tab.heapSnapshot(file_path?)` · `tab.logpoint(url, line, expr, col?)` · `tab.screencastStart(opts?)` · `tab.screencastStop()`
 - **`desktop`** — Embedded Rust Windows Graphics Capture (even for covered windows) + UI Automation (zero focus stealing for observation/semantic actions; physical input borrows a revocable token with a clickable bottom-of-screen Stop pill):
   - `desktop.targets({ pid?, title?, process? }?)` · `desktop.state(opts?)` · `desktop.wait(opts)` · `desktop.action(act)` · `desktop.control("status"|"acquire"|"release", opts?)`
@@ -196,10 +195,7 @@ Plug and unplug remote wires onto the live daemon with **zero restarts** and **z
 # Hot-plug Cloudflare Tunnel + public loopback HTTP (127.0.0.1:9316)
 ./lrmcp.exe tunnel up cloudflare
 
-# Restrict any remote wire to strict read-only (enforced inside JS SDK) live
-./lrmcp.exe grant remote openai --read-only
-
-# Unplug one or all remote wires (external attack surface drops to 0)
+# Close the remote routes and keep caller access settings
 ./lrmcp.exe tunnel down all
 ```
 
@@ -213,12 +209,11 @@ Copy `config.example.yaml` to `local-runtime-mcp.yaml` beside `lrmcp` (precedenc
 ./lrmcp.exe setup oauth --client-name gemini --redirect-uri "https://<callback-host>/<path>"
 ./lrmcp.exe setup oauth --client-name gemini --show
 
-# Mint an independent named Bearer token (coexists with OAuth on :9316)
-./lrmcp.exe setup remote-token --id worker-1 --read-only
-
 # Register a scoped local native app token
 ./lrmcp.exe setup client --id my-app
 ```
+
+Bind the OAuth registration or the OpenAI ingress to an explicit caller in **Studio → External Access**. For a headless HTTP client, issue a Bearer token in the same view and save the one-time value in your secret store.
 
 | Environment Variable | YAML Field |
 | --- | --- |
@@ -228,7 +223,7 @@ Copy `config.example.yaml` to `local-runtime-mcp.yaml` beside `lrmcp` (precedenc
 | `LOCAL_RUNTIME_MCP_HTTP_LISTEN` / `_PUBLIC_HOST` / `_AUTH` / `_BEARER_TOKEN` | `http.*` |
 | `LOCAL_RUNTIME_MCP_OAUTH_OWNER_TOKEN` | `http.oauth.owner_token` |
 | `LOCAL_RUNTIME_MCP_CLOUDFLARE_TUNNEL_TOKEN` / `_CLOUDFLARED` | `cloudflare.tunnel_token` / `cloudflare.binary` |
-| `LOCAL_RUNTIME_MCP_CLIENT_TOKEN_<ID>` / `_REMOTE_TOKEN_<ID>` | `grants.clients` / `grants.remote.tokens` |
+| `LOCAL_RUNTIME_MCP_CLIENT_TOKEN_<ID>` | `grants.clients` |
 
 See [docs/connections.md](docs/connections.md) for step-by-step OpenAI, Cloudflare, and OAuth walkthroughs.
 
@@ -236,29 +231,28 @@ See [docs/connections.md](docs/connections.md) for step-by-step OpenAI, Cloudfla
 
 ---
 
-## Web MCP & App MCP Compilation
+## Workflows & External Access
 
-`lrmcp` turns expensive exploratory browsing into versioned, deterministic site and app protocols:
-
-1. **Explore** any website using `run` (`tab.snapshot`, `tab.network`, `tab.eval`).
-2. **Propose** a reusable typed function via `capability_propose(name, definition, script)`.
-3. **Approve** the exact JavaScript in the browser extension's **`L` panel** — it persists under `capabilities/<site>/` (Web MCP) or `capabilities/<app>/` (App MCP), hot-reloads immediately, executes over native CDP with strict origin & JSON-Schema verification, and can be consumed both by MCP clients (`caps.call(...)` or direct tool call) and by owner-authorized web pages via the zero-secret **Web Bridge** (`:9315`).
+- **Workflows**. Save a reusable script through `workflows.save` or Studio. Each workflow is a `<namespace>/<action>.{json,js}` pair with declared runtime scopes. Studio offers enablement, source paths, per-workflow Git history, diffs and rollback. Point `workflows.directory` at a standalone Git repository. Import all or selected workflows from another repository, and bind a private remote to sync your own library. Identical imports are skipped and content conflicts leave the local library intact.
+- **Settings → Tunnels**. Start or stop a transport and set its lease. A transport change preserves caller policies and individual connection states.
+- **External Access**. Manage policies for authenticated remote callers, scoped local apps and websites. A remote caller can have multiple independently revocable connections. **Selected Workflows** grants exactly the selected list, including an empty list. **Disable All Callers** preserves the transport and connection settings.
 
 ---
 
 ## Activity Studio & Audit
 
-Every call is recorded into an embedded pure-Go **SQLite WAL + FTS5** database (`lrmcp-audit.db`) with dual-state `title` → `done_title` summaries, per-operation `sub_ops` timings/errors, and automatic 15-minute idle session decay.
+Every call is recorded into an embedded pure-Go **SQLite WAL + FTS5** database (`lrmcp-audit.db`) with dual-state `title` → `done_title` summaries, per-operation `sub_ops` timings/errors, cross-agent task routing (`parent_id`/`assignee`/`prompt`/`artifacts`), and automatic 15-minute idle session decay.
 
 ```powershell
 # Open local-only Activity Studio (http://127.0.0.1:9317/ui/)
 ./lrmcp.exe ui
 
-# Three-layer CLI drill-down
+# Three-layer CLI drill-down & zero-poll cross-agent wait
 ./lrmcp.exe audit list --limit 10
 ./lrmcp.exe audit events --session <ID> --compact
 ./lrmcp.exe audit show <EVENT_ID>
 ./lrmcp.exe audit search "example.com" --compact
+./lrmcp.exe audit wait --session <ID> --until waiting,done,error
 ./lrmcp.exe audit tail
 ```
 
@@ -296,7 +290,7 @@ go build -trimpath -ldflags="-s -w" -o lrmcp.exe ./cmd/lrmcp
 ## Security, Privacy, and License
 
 - Authenticated clients operate under the OS account running `lrmcp`; `127.0.0.1:9317` (local plane) and `127.0.0.1:9315` (extension bridge) strictly reject non-loopback hosts, foreign origins, and proxy headers.
-- Remote wires obey per-wire `grants.remote` boundaries (including SDK-enforced read-only mode), and OAuth grant persistence stores SHA-256 digests only (`lrmcp-oauth-grants.json`, zero plaintext tokens on disk).
+- Remote calls obey the authenticated caller's policy under `grants.remote`, including SDK-enforced read-only mode. New remote Bearer tokens and persisted OAuth access grants are stored as SHA-256 digests.
 - **Zero telemetry or phone-home** — everything stays on your machine unless you explicitly plug in a tunnel.
 - See [SECURITY.md](SECURITY.md), [PRIVACY.md](PRIVACY.md), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - Licensed under [GNU AGPL v3.0 only](LICENSE).

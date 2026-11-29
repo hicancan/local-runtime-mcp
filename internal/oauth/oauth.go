@@ -53,10 +53,11 @@ type Client struct {
 // When StorePath is non-empty, active OAuth grant digests are persisted
 // atomically across restarts without storing any plaintext tokens on disk.
 type Config struct {
-	Issuer     string   `yaml:"-"`
-	StorePath  string   `yaml:"-"`
-	OwnerToken string   `yaml:"owner_token,omitempty"`
-	Clients    []Client `yaml:"clients,omitempty"`
+	Issuer       string                                       `yaml:"-"`
+	StorePath    string                                       `yaml:"-"`
+	OwnerToken   string                                       `yaml:"owner_token,omitempty"`
+	Clients      []Client                                     `yaml:"clients,omitempty"`
+	ClientAccess func(clientID string, issued time.Time) bool `yaml:"-" json:"-"`
 }
 
 type registeredClient struct {
@@ -84,6 +85,7 @@ type authorizationCode struct {
 type grantFamily struct {
 	clientID string
 	expires  time.Time
+	issued   time.Time
 }
 
 type accessGrant struct {
@@ -103,6 +105,7 @@ type Server struct {
 	secureCookie                                    bool
 	owner                                           [32]byte
 	clients                                         map[string]registeredClient
+	clientAccess                                    func(string, time.Time) bool
 	mu                                              sync.Mutex
 	now                                             func() time.Time
 	tickets                                         map[[32]byte]approvalTicket
@@ -135,6 +138,7 @@ func New(config Config) (*Server, error) {
 	if s.secureCookie {
 		s.cookieName = "__Host-lrmcp-oauth"
 	}
+	s.clientAccess = config.ClientAccess
 	for _, client := range config.Clients {
 		if !clientIDPattern.MatchString(client.ID) || !validSecret(client.Secret) {
 			return nil, errors.New("OAuth client requires a safe client_id and a client_secret of at least 32 characters")
@@ -170,6 +174,10 @@ func validSecret(value string) bool {
 	return len(value) >= 32 && len(value) <= 4096 && strings.TrimSpace(value) == value && !strings.ContainsAny(value, "\r\n\x00")
 }
 
+func (s *Server) hasBinding(clientID string, issued time.Time) bool {
+	return s.clientAccess == nil || s.clientAccess(clientID, issued)
+}
+
 func validWebURL(u *url.URL) bool {
 	if u == nil || u.Host == "" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.Opaque != "" {
 		return false
@@ -194,8 +202,15 @@ func (s *Server) Challenge() string {
 // owner approval keys, client secrets, authorization codes, or refresh tokens,
 // returning the registered OAuth client_id that owns the grant.
 func (s *Server) AuthenticateBearer(token string) (string, bool) {
+	client, _, ok := s.AuthenticateBearerGrant(token)
+	return client, ok
+}
+
+// AuthenticateBearerGrant also returns the original consent time, which stays
+// fixed when access tokens are refreshed and when the gateway is restarted.
+func (s *Server) AuthenticateBearerGrant(token string) (string, time.Time, bool) {
 	if len(token) == 0 || len(token) > 256 {
-		return "", false
+		return "", time.Time{}, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -203,13 +218,13 @@ func (s *Server) AuthenticateBearer(token string) (string, bool) {
 	s.cleanup(now)
 	grant, ok := s.access[digest(token)]
 	if !ok || !now.Before(grant.expires) {
-		return "", false
+		return "", time.Time{}, false
 	}
 	family, ok := s.families[grant.family]
 	if !ok || !now.Before(family.expires) {
-		return "", false
+		return "", time.Time{}, false
 	}
-	return family.clientID, true
+	return family.clientID, family.issued, true
 }
 
 // ValidateBearer reports whether token is a live OAuth access token issued by this server.
@@ -317,6 +332,11 @@ func (s *Server) beginApproval(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	now := s.now()
 	s.cleanup(now)
+	if !s.hasBinding(request.clientID, now) {
+		s.mu.Unlock()
+		oauthError(w, http.StatusForbidden, "access_denied", "OAuth client access is disabled")
+		return
+	}
 	if len(s.tickets) >= pendingLimit {
 		s.mu.Unlock()
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "too many pending approval requests")
@@ -335,7 +355,7 @@ var approvalPage = template.Must(template.New("approval").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Authorize Local Runtime MCP</title></head>
 <body><main><h1>Authorize Local Runtime MCP</h1>
 <p>Client <strong>{{.ClientID}}</strong> is requesting access to <strong>{{.Resource}}</strong>.</p>
-<p>Approving allows this client to run programs, read and change files, and observe or control this machine's desktop and connected browsers.</p>
+<p>After approval, the client can use the tools the machine owner grants to it in Studio.</p>
 <p>Enter the owner approval key from your local runtime configuration only if you initiated this connection and trust the client.</p>
 {{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
 <form method="post" action="/oauth/authorize" autocomplete="off">
@@ -385,6 +405,12 @@ func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if form.Get("decision") == "deny" {
+		delete(s.tickets, digest(ticket))
+		s.mu.Unlock()
+		s.authorizationRedirect(w, r, request.authorization, "error", "access_denied")
+		return
+	}
+	if !s.hasBinding(request.clientID, request.expires.Add(-ticketLifetime)) {
 		delete(s.tickets, digest(ticket))
 		s.mu.Unlock()
 		s.authorizationRedirect(w, r, request.authorization, "error", "access_denied")
@@ -463,7 +489,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		code, exists := s.codes[key]
 		verifier := form.Get("code_verifier")
 		challenge := sha256.Sum256([]byte(verifier))
-		if !exists || !now.Before(code.expires) || code.clientID != clientID || code.redirectURI != form.Get("redirect_uri") || code.resource != form.Get("resource") || !verifierPattern.MatchString(verifier) || code.challenge != base64.RawURLEncoding.EncodeToString(challenge[:]) {
+		if !exists || !now.Before(code.expires) || code.clientID != clientID || code.redirectURI != form.Get("redirect_uri") || code.resource != form.Get("resource") || !verifierPattern.MatchString(verifier) || code.challenge != base64.RawURLEncoding.EncodeToString(challenge[:]) || !s.hasBinding(clientID, code.expires.Add(-codeLifetime)) {
 			s.mu.Unlock()
 			oauthError(w, http.StatusBadRequest, "invalid_grant", "authorization code or proof is invalid")
 			return
@@ -493,7 +519,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 			oauthError(w, http.StatusInternalServerError, "server_error", "could not create tokens")
 			return
 		}
-		s.families[family] = grantFamily{clientID: clientID, expires: now.Add(refreshLifetime)}
+		s.families[family] = grantFamily{clientID: clientID, expires: now.Add(refreshLifetime), issued: code.expires.Add(-codeLifetime)}
 		code.consumed, code.family = true, family
 		s.codes[key] = code
 		s.persistLocked(now)
@@ -503,7 +529,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		key := digest(form.Get("refresh_token"))
 		refresh, exists := s.refresh[key]
 		family, familyExists := s.families[refresh.family]
-		if !exists || !familyExists || !now.Before(family.expires) || family.clientID != clientID {
+		if !exists || !familyExists || !now.Before(family.expires) || family.clientID != clientID || !s.hasBinding(clientID, family.issued) {
 			s.mu.Unlock()
 			oauthError(w, http.StatusBadRequest, "invalid_grant", "refresh token is invalid or expired")
 			return

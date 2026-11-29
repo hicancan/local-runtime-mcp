@@ -420,6 +420,8 @@ func TestHiddenTabBackgroundCapturerLifecycle(t *testing.T) {
 	var focusStates []bool
 	var focusEnabled bool
 	var sawMouseWithoutFocus, sawShotWithFocus bool
+	var lastClip map[string]any
+	var lastBeyond bool
 
 	srv := httptest.NewServer(websocket.Handler(func(ws *websocket.Conn) {
 		sendJSON := func(v any) {
@@ -487,11 +489,18 @@ func TestHiddenTabBackgroundCapturerLifecycle(t *testing.T) {
 				mu.Lock()
 				metricsCount++
 				mu.Unlock()
-				sendJSON(map[string]any{"id": req.ID, "result": map[string]any{"visualViewport": map[string]any{"clientWidth": 1200, "clientHeight": 800}}})
+				sendJSON(map[string]any{"id": req.ID, "result": map[string]any{
+					"cssVisualViewport": map[string]any{"clientWidth": 1200, "clientHeight": 800, "zoom": 0.75},
+					"visualViewport":    map[string]any{"clientWidth": 1200, "clientHeight": 800, "zoom": 0.75},
+				}})
 			case "Page.captureScreenshot":
 				mu.Lock()
 				if focusEnabled {
 					sawShotWithFocus = true
+				}
+				if clipMap, ok := params["clip"].(map[string]any); ok {
+					lastClip = clipMap
+					lastBeyond, _ = params["captureBeyondViewport"].(bool)
 				}
 				mu.Unlock()
 				sendJSON(map[string]any{"id": req.ID, "result": map[string]any{"data": base64.StdEncoding.EncodeToString([]byte("bgpng"))}})
@@ -536,9 +545,27 @@ func TestHiddenTabBackgroundCapturerLifecycle(t *testing.T) {
 			t.Fatalf("hidden tab screenshot %d failed: len=%d info=%+v err=%v", i+1, len(data), info, err)
 		}
 	}
-	// Clipped screenshot must skip redundant Page.getLayoutMetrics RPC while returning exact clip bounds.
-	if data, info, err := bridge.Screenshot(ctx, ScreenshotOptions{TabID: tabID, ClipW: 320, ClipH: 140}); err != nil || string(data) != "bgpng" || info.Width != 320 || info.Height != 140 {
+	// Clipped screenshot inside viewport must apply zoom scaling (0.75) and keep captureBeyondViewport=false.
+	if data, info, err := bridge.Screenshot(ctx, ScreenshotOptions{TabID: tabID, ClipX: 100, ClipY: 40, ClipW: 320, ClipH: 140}); err != nil || string(data) != "bgpng" || info.Width != 320 || info.Height != 140 {
 		t.Fatalf("hidden tab clipped screenshot failed: len=%d info=%+v err=%v", len(data), info, err)
+	}
+	mu.Lock()
+	gotBeyond := lastBeyond
+	gotClipX, _ := lastClip["x"].(float64)
+	gotClipW, _ := lastClip["width"].(float64)
+	mu.Unlock()
+	if gotBeyond || gotClipX != 75 || gotClipW != 240 {
+		t.Fatalf("expected in-viewport zoomed clip (beyond=false x=75 w=240), got beyond=%v clip=%v", gotBeyond, lastClip)
+	}
+	// Clipped screenshot extending beyond viewport must switch to captureBeyondViewport=true.
+	if _, _, err := bridge.Screenshot(ctx, ScreenshotOptions{TabID: tabID, ClipX: 0, ClipY: 0, ClipW: 320, ClipH: 1200}); err != nil {
+		t.Fatalf("beyond-viewport clipped screenshot failed: %v", err)
+	}
+	mu.Lock()
+	gotBeyond2 := lastBeyond
+	mu.Unlock()
+	if !gotBeyond2 {
+		t.Fatalf("expected captureBeyondViewport=true for clip taller than viewport")
 	}
 	// Next input re-enters bgModeInput cleanly; MarkHandoff releases both focus and capturer.
 	if _, err := bridge.Act(ctx, Action{TabID: tabID, Kind: "click", Locator: Locator{Role: "button", Name: "Go"}}); err != nil {
@@ -553,8 +580,8 @@ func TestHiddenTabBackgroundCapturerLifecycle(t *testing.T) {
 	if startCount != 1 || stopCount != 1 {
 		t.Fatalf("expected exactly 1 startScreencast and 1 stopScreencast on handoff, got start=%d stop=%d", startCount, stopCount)
 	}
-	if metricsCount != 2 {
-		t.Fatalf("expected 2 Page.getLayoutMetrics calls (skipped for clipped screenshot), got %d", metricsCount)
+	if metricsCount != 4 {
+		t.Fatalf("expected 4 Page.getLayoutMetrics calls (viewport + zoomed clips), got %d", metricsCount)
 	}
 	if sawMouseWithoutFocus {
 		t.Fatal("observed Input.dispatchMouseEvent while focus emulation was disabled")

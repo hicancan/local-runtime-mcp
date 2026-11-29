@@ -3,6 +3,7 @@ package runtimehost
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"github.com/hicancan/local-runtime-mcp/internal/jsrt"
 	"github.com/hicancan/local-runtime-mcp/internal/mcpserver"
 	runtimeprocess "github.com/hicancan/local-runtime-mcp/internal/process"
+	"github.com/hicancan/local-runtime-mcp/internal/transport"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -42,11 +44,11 @@ type TunnelController interface {
 	AttachedClients() int
 }
 
-// CapabilitySummary summarizes the live tool catalog counts.
+// CapabilitySummary summarizes the live unified workflow catalog counts.
 type CapabilitySummary struct {
-	PageTools        int `json:"page_tools"`
-	AppTools         int `json:"app_tools"`
-	PendingProposals int `json:"pending_proposals"`
+	Workflows int `json:"workflows"`
+	Disabled  int `json:"disabled"`
+	LocalOnly int `json:"local_only"`
 }
 
 // Host owns the machine-local dependencies shared by every connection plane.
@@ -78,6 +80,9 @@ func Start(ctx context.Context, cfg *config.Config) (*Host, error) {
 	if cfg == nil {
 		return nil, errors.New("runtime configuration is required")
 	}
+	normalized := *cfg
+	cfg = &normalized
+	cfg.NormalizeRemoteGrants()
 	if err := config.ValidateBrowser(cfg.Browser); err != nil {
 		return nil, err
 	}
@@ -120,7 +125,7 @@ func Start(ctx context.Context, cfg *config.Config) (*Host, error) {
 			_ = browser.ConfigureExtension(extDir, listen, cfg.Browser.Token)
 		}
 	}
-	registry, err := capability.Load(cfg.Capabilities.Directory, bridge)
+	registry, err := loadWorkflowRegistry(cfg, bridge)
 	if err != nil {
 		cancel()
 		_ = bridge.Close(context.Background())
@@ -135,8 +140,11 @@ func Start(ctx context.Context, cfg *config.Config) (*Host, error) {
 	}
 
 	var localCapabilities http.Handler
+	var liveClientsFn func() []config.ClientGrant
 	if len(cfg.Grants.Clients) > 0 {
-		localCapabilities = localCapabilitiesHandler(cfg.Grants.Clients, registry, bridge.Status, auditStore)
+		copiedClients := append([]config.ClientGrant(nil), cfg.Grants.Clients...)
+		liveClientsFn = func() []config.ClientGrant { return copiedClients }
+		localCapabilities = localCapabilitiesHandlerDynamic(func() []config.ClientGrant { return liveClientsFn() }, registry, bridge.Status, auditStore)
 	}
 
 	controller := computer.New(ctx)
@@ -160,6 +168,7 @@ func Start(ctx context.Context, cfg *config.Config) (*Host, error) {
 		Capabilities: registry,
 		LocalApps:    true,
 	})
+	registry.SetRunner(remoteRT)
 
 	inboundDir := ""
 	if cfg.Path != "" {
@@ -179,15 +188,11 @@ func Start(ctx context.Context, cfg *config.Config) (*Host, error) {
 	httpDeps := baseDeps
 	httpDeps.Wire = "http"
 	httpDeps.LocalApps = false
-	httpDeps.ReadOnly = cfg.Grants.Remote.HTTP.ReadOnly
-	httpDeps.Filter = remoteFilter(cfg.Grants.Remote.HTTP)
 	httpServer := mcpserver.NewManaged(httpDeps)
 
 	openaiDeps := baseDeps
 	openaiDeps.Wire = "openai"
 	openaiDeps.LocalApps = false
-	openaiDeps.ReadOnly = cfg.Grants.Remote.OpenAI.ReadOnly
-	openaiDeps.Filter = remoteFilter(cfg.Grants.Remote.OpenAI)
 	openaiServer := mcpserver.NewManaged(openaiDeps)
 
 	localDeps := baseDeps
@@ -219,30 +224,26 @@ func Start(ctx context.Context, cfg *config.Config) (*Host, error) {
 		cleanupOnErr()
 		return nil, err
 	}
-	grants := newGrantStore(cfg.Grants.Web, cfg.Grants.Remote, cfg.Path, registry, machine, controller, auditStore, func(target string, rg config.RemoteGrant) {
-		switch target {
-		case "openai":
-			openaiServer.SetFilter(remoteFilter(rg), rg.ReadOnly)
-		case "http":
-			httpServer.SetFilter(remoteFilter(rg), rg.ReadOnly)
+	grants := newGrantStore(cfg.Grants.Web, cfg.Grants.Remote, cfg.Grants.Clients, cfg.Path, registry, machine, controller, auditStore)
+	grants.httpChannel = cfg.RemoteChannel()
+	grants.publicBearerDigest = config.RemoteTokenDigest(cfg.HTTP.BearerToken)
+	grants.oauthClients = make(map[string]struct{}, len(cfg.HTTP.OAuth.Clients))
+	if cfg.HTTP.Auth == "oauth" {
+		for _, client := range cfg.HTTP.OAuth.Clients {
+			grants.oauthClients[client.ID] = struct{}{}
 		}
-	})
+	}
+	if liveClientsFn != nil {
+		liveClientsFn = grants.liveClients
+	}
 	if err := grants.checkAll(grants.bySite); err != nil {
 		cleanupOnErr()
 		return nil, err
 	}
-	if err := grants.checkRemote(cfg.Grants.Remote.OpenAI); err != nil {
-		cleanupOnErr()
-		return nil, err
-	}
-	if err := grants.checkRemote(cfg.Grants.Remote.HTTP); err != nil {
-		cleanupOnErr()
-		return nil, err
-	}
-	for _, rt := range cfg.Grants.Remote.Tokens {
-		if err := grants.checkRemote(config.RemoteGrant{ReadOnly: rt.ReadOnly, Tools: rt.Tools}); err != nil {
+	for _, caller := range cfg.Grants.Remote.Callers {
+		if err := grants.checkRemote(caller.RemoteGrant); err != nil {
 			cleanupOnErr()
-			return nil, err
+			return nil, fmt.Errorf("remote caller %q: %w", caller.ID, err)
 		}
 	}
 	bridge.SetWebHandler(webHandler(grants, registry, auditStore))
@@ -304,7 +305,7 @@ func (h *Host) SetUIBootstrap(fn func() (string, error)) {
 	h.grants.setUIBootstrap(fn)
 }
 
-// SetRemoteGrant updates and persists a remote wire's tool grant and live-syncs its MCP server.
+// SetRemoteGrant updates and persists a remote caller's policy.
 func (h *Host) SetRemoteGrant(target string, grant config.RemoteGrant) (config.RemoteGrants, error) {
 	if err := h.grants.setRemote(target, grant); err != nil {
 		return config.RemoteGrants{}, err
@@ -312,31 +313,161 @@ func (h *Host) SetRemoteGrant(target string, grant config.RemoteGrant) (config.R
 	return h.grants.remoteCopy(), nil
 }
 
-// RemoteGrants returns the current remote wire grants.
+// RemoteGrants returns the active remote caller and binding catalog.
 func (h *Host) RemoteGrants() config.RemoteGrants { return h.grants.remoteCopy() }
 
 // WebGrants returns all configured website grants.
 func (h *Host) WebGrants() []config.WebGrant { return h.grants.all() }
 
-// Proposals returns pending Web MCP capability proposals awaiting owner decision.
-func (h *Host) Proposals() []capability.Proposal { return h.registry.Proposals() }
+// AccessSnapshot returns caller grants alongside separate tunnel status.
+func (h *Host) AccessSnapshot() AccessSnapshot { return h.grants.accessSnapshot() }
 
-// ApproveProposal approves a pending Web MCP capability proposal.
-func (h *Host) ApproveProposal(name string) error {
-	if err := h.registry.Approve(name); err != nil {
+// SetAccess updates the specified caller, binding, or tunnel independently.
+func (h *Host) SetAccess(upd AccessUpdate) (AccessSnapshot, error) { return h.grants.setAccess(upd) }
+
+// AddWebSite authorizes a new external website (e.g. studev.cn or hicancan.top) with safe default workflows mode.
+func (h *Host) AddWebSite(rawSite string, workflows []string, ttlSeconds int64) (AccessSnapshot, error) {
+	on := true
+	var ttl *int64
+	if ttlSeconds > 0 {
+		ttl = &ttlSeconds
+	}
+	return h.grants.setAccess(AccessUpdate{
+		Kind:       "web",
+		ID:         rawSite,
+		Enabled:    &on,
+		Mode:       "workflows",
+		Workflows:  workflows,
+		SetFlows:   true,
+		TTLSeconds: ttl,
+	})
+}
+
+// RemoveWebSite deletes one website entry from grants.web.
+func (h *Host) RemoveWebSite(rawSite string) (AccessSnapshot, error) {
+	return h.grants.removeWebSite(rawSite)
+}
+
+// RemoveClient deletes one local app client entry from grants.clients.
+func (h *Host) RemoveClient(id string) (AccessSnapshot, error) {
+	return h.grants.removeClient(id)
+}
+
+// DisconnectAllExternal disables all caller grants.
+func (h *Host) DisconnectAllExternal() (AccessSnapshot, error) {
+	return h.grants.disconnectAllExternal()
+}
+
+func (h *Host) AuthorizeRemote(identity transport.RemoteIdentity) (transport.RemoteAuthorization, bool) {
+	return h.grants.authorizeRemote(identity)
+}
+
+func (h *Host) AddRemoteCaller(req AddRemoteCaller) (AccessSnapshot, error) {
+	if err := h.grants.addRemoteCaller(req); err != nil {
+		return AccessSnapshot{}, err
+	}
+	return h.AccessSnapshot(), nil
+}
+
+func (h *Host) AddRemoteBinding(req AddRemoteBinding) (AccessSnapshot, string, error) {
+	token, err := h.grants.addRemoteBinding(req)
+	if err != nil {
+		return AccessSnapshot{}, "", err
+	}
+	return h.AccessSnapshot(), token, nil
+}
+
+func (h *Host) RemoveRemoteAccess(kind, id string) (AccessSnapshot, error) {
+	if err := h.grants.removeRemoteAccess(kind, id); err != nil {
+		return AccessSnapshot{}, err
+	}
+	return h.AccessSnapshot(), nil
+}
+
+// ManageWorkflows returns every saved workflow on disk (including disabled ones) with local paths & Git dirty flags.
+func (h *Host) ManageWorkflows() []capability.ManagedCapability { return h.registry.ManageList() }
+
+// InspectWorkflow returns full code, definition JSON, local paths, and per-workflow Git history.
+func (h *Host) InspectWorkflow(name string, limit int) (capability.CapabilityDetail, error) {
+	return h.registry.Inspect(name, limit)
+}
+
+// SaveWorkflow creates or updates a workflow, hot-reloads MCP tools, and auto-commits to Git.
+func (h *Host) SaveWorkflow(name string, defJSON []byte, script, message string) (capability.ManagedCapability, error) {
+	saved, err := h.registry.Save(name, defJSON, script, message)
+	if err == nil {
+		h.audit.RecordSystem("workflow", "Saved workflow "+name, map[string]any{"name": name})
+	}
+	return saved, err
+}
+
+// ToggleWorkflow enables or disables a workflow in its definition JSON, hot-reloads, and auto-commits.
+func (h *Host) ToggleWorkflow(name string, enabled bool) (capability.ManagedCapability, error) {
+	saved, err := h.registry.SetEnabled(name, enabled)
+	if err == nil {
+		state := "enabled"
+		if !enabled {
+			state = "disabled"
+		}
+		h.audit.RecordSystem("workflow", "Workflow "+name+" "+state, map[string]any{"name": name, "enabled": enabled})
+	}
+	return saved, err
+}
+
+// DeleteWorkflow removes a workflow from disk, hot-reloads, and commits deletion.
+func (h *Host) DeleteWorkflow(name string) error {
+	if err := h.registry.Delete(name); err != nil {
 		return err
 	}
-	h.audit.RecordSystem("proposal", "Approved page tool "+name, map[string]any{"name": name, "decision": "approved"})
+	h.audit.RecordSystem("workflow", "Deleted workflow "+name, map[string]any{"name": name})
 	return nil
 }
 
-// RejectProposal rejects a pending Web MCP capability proposal.
-func (h *Host) RejectProposal(name string) error {
-	if err := h.registry.Reject(name); err != nil {
-		return err
+// WorkflowDiff returns the unified Git diff for one historical commit of a workflow.
+func (h *Host) WorkflowDiff(name, commit string) (string, error) {
+	return h.registry.CommitDiff(name, commit)
+}
+
+// RollbackWorkflow restores a workflow to a historical Git commit, hot-reloads, and commits.
+func (h *Host) RollbackWorkflow(name, commit string) (capability.ManagedCapability, error) {
+	saved, err := h.registry.Rollback(name, commit)
+	if err == nil {
+		h.audit.RecordSystem("workflow", "Rolled back workflow "+name+" to "+commit, map[string]any{"name": name, "commit": commit})
 	}
-	h.audit.RecordSystem("proposal", "Rejected page tool "+name, map[string]any{"name": name, "decision": "rejected"})
-	return nil
+	return saved, err
+}
+
+// CommitWorkflow snapshots uncommitted external-editor edits to a workflow into Git.
+func (h *Host) CommitWorkflow(name, message string) error {
+	return h.registry.CommitDirty(name, message)
+}
+
+// ResolveWorkflowPath resolves a validated local path inside the workflows root for opening in Explorer/editor.
+func (h *Host) ResolveWorkflowPath(name, target string) (string, error) {
+	return h.registry.ResolveOpenPath(name, target)
+}
+
+// ImportWorkflowsFromGit clones an external Git workflow repository and imports valid workflows.
+func (h *Host) ImportWorkflowsFromGit(repoURL, ref string, selected []string) (capability.ImportResult, error) {
+	res, err := h.registry.ImportFromGit(repoURL, ref, selected)
+	if err == nil {
+		h.audit.RecordSystem("workflow", fmt.Sprintf("Imported %d workflows from %s", len(res.Imported), res.RepoURL), map[string]any{"repo": res.RepoURL, "imported": res.Imported})
+	}
+	return res, err
+}
+
+// WorkflowRemoteStatus returns the local workflows Git repository's remote sync state.
+func (h *Host) WorkflowRemoteStatus() (capability.GitRemoteStatus, error) {
+	return h.registry.RemoteStatus()
+}
+
+// SyncWorkflowRemote sets origin or pulls/pushes the local workflows Git repository.
+func (h *Host) SyncWorkflowRemote(action, remoteURL string) (capability.GitRemoteStatus, error) {
+	st, err := h.registry.SyncRemote(action, remoteURL)
+	if err == nil {
+		h.audit.RecordSystem("workflow", "Workflow repo sync: "+action, map[string]any{"action": action, "remote": st.RemoteURL})
+	}
+	return st, err
 }
 
 // KickSession closes any active MCP server session matching sessionID and marks it closed in audit.
@@ -374,12 +505,23 @@ func (h *Host) StopDesktop() {
 	h.audit.RecordSystem("system", "Owner revoked desktop physical control", nil)
 }
 
-// CapabilitiesSummary returns counts of loaded Web MCP tools, App MCP tools, and proposals.
+// CapabilitiesSummary returns counts of loaded and disabled workflows.
 func (h *Host) CapabilitiesSummary() CapabilitySummary {
+	all := h.registry.ManageList()
+	disabled := 0
+	localOnly := 0
+	for _, m := range all {
+		if m.Definition.Disabled {
+			disabled++
+		}
+		if m.Definition.IsLocalOnly() {
+			localOnly++
+		}
+	}
 	return CapabilitySummary{
-		PageTools:        len(h.registry.List()),
-		AppTools:         len(h.registry.AppDefinitions()),
-		PendingProposals: len(h.registry.Proposals()),
+		Workflows: len(all) - disabled,
+		Disabled:  disabled,
+		LocalOnly: localOnly,
 	}
 }
 
@@ -414,8 +556,9 @@ func (h *Host) Close(ctx context.Context) error {
 	return h.closeErr
 }
 
-func remoteFilter(g config.RemoteGrant) mcpserver.ToolFilter {
-	if !g.ReadOnly && len(g.Tools) == 0 {
+func remoteFilter(g config.RemoteGrant) audit.ToolPolicy {
+	mode := g.EffectiveMode()
+	if mode == "full" && !g.ReadOnly && len(g.Tools) == 0 {
 		return nil
 	}
 	allowed := make(map[string]bool, len(g.Tools))
@@ -423,10 +566,10 @@ func remoteFilter(g config.RemoteGrant) mcpserver.ToolFilter {
 		allowed[name] = true
 	}
 	return func(name string, readOnly, destructive bool) bool {
-		if g.ReadOnly && (!readOnly || destructive) {
+		if (mode == "read_only" || g.ReadOnly) && (!readOnly || destructive) {
 			return false
 		}
-		if len(allowed) > 0 && !allowed[name] {
+		if (mode == "workflows" || len(allowed) > 0) && !allowed[name] {
 			return false
 		}
 		return true

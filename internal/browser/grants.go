@@ -11,18 +11,14 @@ import (
 // bridge credential, reaches it; no web page does.
 type GrantHandler func(method, origin string, grant json.RawMessage) (any, error)
 
-// The panel reads and sets site/remote grants, approves or rejects proposed page
-// tools, toggles live remote tunnels, and can stop desktop control.
+// The panel updates website access, opens Studio and can stop desktop control.
 var validGrantMethod = map[string]bool{
-	"get":              true,
-	"set":              true,
-	"approve":          true,
-	"reject":           true,
-	"tunnel_up":        true,
-	"tunnel_down":      true,
-	"set_remote_grant": true,
-	"stop_desktop":     true,
-	"ui_bootstrap":     true,
+	"get":          true,
+	"set":          true,
+	"set_access":   true,
+	"remove_site":  true,
+	"stop_desktop": true,
+	"ui_bootstrap": true,
 }
 
 func (b *Bridge) SetGrantHandler(handler GrantHandler) {
@@ -48,13 +44,11 @@ func (b *Bridge) receiveGrants(writer http.ResponseWriter, request *http.Request
 		return
 	}
 	var envelope struct {
-		Method     string          `json:"method"`
-		Origin     string          `json:"origin"`
-		Grant      json.RawMessage `json:"grant"`
-		Name       string          `json:"name"`
-		TTLSeconds int             `json:"ttl_seconds"`
-		Target     string          `json:"target"`
-		Remote     json.RawMessage `json:"remote"`
+		Method string          `json:"method"`
+		Origin string          `json:"origin"`
+		Grant  json.RawMessage `json:"grant"`
+		Access json.RawMessage `json:"access"`
+		Site   string          `json:"site"`
 	}
 	data, err := io.ReadAll(io.LimitReader(request.Body, 256*1024))
 	if err != nil || json.Unmarshal(data, &envelope) != nil || !validGrantMethod[envelope.Method] {
@@ -63,14 +57,10 @@ func (b *Bridge) receiveGrants(writer http.ResponseWriter, request *http.Request
 	}
 	body := envelope.Grant
 	switch envelope.Method {
-	case "approve", "reject":
-		body, _ = json.Marshal(envelope.Name)
-	case "tunnel_up":
-		body, _ = json.Marshal(map[string]any{"name": envelope.Name, "ttl_seconds": envelope.TTLSeconds})
-	case "tunnel_down":
-		body, _ = json.Marshal(map[string]any{"name": envelope.Name})
-	case "set_remote_grant":
-		body, _ = json.Marshal(map[string]any{"target": envelope.Target, "grant": envelope.Remote})
+	case "set_access":
+		body = envelope.Access
+	case "remove_site":
+		body, _ = json.Marshal(map[string]any{"site": envelope.Site})
 	case "stop_desktop", "ui_bootstrap":
 		body = nil
 	}

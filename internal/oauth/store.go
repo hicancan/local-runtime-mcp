@@ -25,6 +25,7 @@ type persistedFamily struct {
 	ClientID         string    `json:"client_id"`
 	ClientSecretHash string    `json:"client_secret_hash"`
 	Expires          time.Time `json:"expires"`
+	Issued           time.Time `json:"issued,omitempty"`
 }
 
 type persistedAccess struct {
@@ -97,7 +98,7 @@ func (s *Server) loadGrants() {
 		if !ok {
 			continue
 		}
-		s.families[id] = grantFamily{clientID: f.ClientID, expires: f.Expires}
+		s.families[id] = grantFamily{clientID: f.ClientID, expires: f.Expires, issued: f.Issued}
 	}
 
 	for _, a := range snapshot.Access {
@@ -157,6 +158,7 @@ func (s *Server) persistLocked(now time.Time) {
 			ClientID:         fam.clientID,
 			ClientSecretHash: encodeDigest(client.secret),
 			Expires:          fam.expires.UTC(),
+			Issued:           fam.issued.UTC(),
 		})
 	}
 	for h, a := range s.access {

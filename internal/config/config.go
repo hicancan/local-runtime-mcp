@@ -15,11 +15,12 @@ import (
 )
 
 const (
-	FileName          = "local-runtime-mcp.yaml"
-	DefaultBrowser    = "127.0.0.1:9315"
-	DefaultHTTP       = "127.0.0.1:9316"
-	DefaultLocal      = "127.0.0.1:9317"
-	EnvironmentPrefix = "LOCAL_RUNTIME_MCP_"
+	FileName                 = "local-runtime-mcp.yaml"
+	DefaultBrowser           = "127.0.0.1:9315"
+	DefaultHTTP              = "127.0.0.1:9316"
+	DefaultLocal             = "127.0.0.1:9317"
+	DefaultWorkflowDirectory = "workflows"
+	EnvironmentPrefix        = "LOCAL_RUNTIME_MCP_"
 )
 
 const (
@@ -62,13 +63,13 @@ func RemoteTokenEnvVar(id string) string {
 // Config is the complete persistent configuration for one portable runtime.
 // It lives beside the executable as local-runtime-mcp.yaml.
 type Config struct {
-	Browser      Browser      `yaml:"browser,omitempty"`
-	Local        Local        `yaml:"local,omitempty"`
-	OpenAI       OpenAI       `yaml:"openai,omitempty"`
-	HTTP         HTTP         `yaml:"http,omitempty"`
-	Cloudflare   Cloudflare   `yaml:"cloudflare,omitempty"`
-	Capabilities Capabilities `yaml:"capabilities,omitempty"`
-	Grants       Grants       `yaml:"grants,omitempty"`
+	Browser    Browser    `yaml:"browser,omitempty"`
+	Local      Local      `yaml:"local,omitempty"`
+	OpenAI     OpenAI     `yaml:"openai,omitempty"`
+	HTTP       HTTP       `yaml:"http,omitempty"`
+	Cloudflare Cloudflare `yaml:"cloudflare,omitempty"`
+	Workflows  Workflows  `yaml:"workflows,omitempty"`
+	Grants     Grants     `yaml:"grants,omitempty"`
 	// Path is where this configuration was read from, so owner edits made while running (grants) go back there.
 	Path string `yaml:"-"`
 }
@@ -79,24 +80,26 @@ type Local struct {
 	Token  string `yaml:"token,omitempty"`
 }
 
-type Capabilities struct {
+type Workflows struct {
 	Directory string `yaml:"directory,omitempty"`
 }
 
-// Grants defines owner authorization across websites, same-computer native clients,
-// and remote tunnel wires.
+// Grants defines owner authorization across websites, local clients and remote callers.
 type Grants struct {
 	Web     []WebGrant    `yaml:"web,omitempty"`
 	Clients []ClientGrant `yaml:"clients,omitempty"`
 	Remote  RemoteGrants  `yaml:"remote,omitempty"`
 }
 
-// RemoteGrants constrains what remote MCP wires (OpenAI tunnel and public HTTP / Cloudflare)
-// may see and invoke. Empty grants preserve the full remote-safe surface (never LocalApps).
+// RemoteGrants is the remote caller catalog. The legacy fields are consumed by
+// NormalizeRemoteGrants before use and omitted when the configuration is saved.
 type RemoteGrants struct {
-	OpenAI RemoteGrant   `yaml:"openai,omitempty" json:"openai"`
-	HTTP   RemoteGrant   `yaml:"http,omitempty" json:"http"`
-	Tokens []RemoteToken `yaml:"tokens,omitempty" json:"tokens,omitempty"`
+	Schema   int             `yaml:"schema,omitempty" json:"-"`
+	Callers  []RemoteCaller  `yaml:"callers,omitempty" json:"callers"`
+	Bindings []RemoteBinding `yaml:"bindings,omitempty" json:"bindings"`
+	OpenAI   RemoteGrant     `yaml:"openai,omitempty" json:"-"`
+	HTTP     RemoteGrant     `yaml:"http,omitempty" json:"-"`
+	Tokens   []RemoteToken   `yaml:"tokens,omitempty" json:"-"`
 }
 
 // RemoteToken authorizes one named remote client on the public HTTP / Cloudflare
@@ -104,43 +107,46 @@ type RemoteGrants struct {
 // When configured alongside OAuth, both OAuth clients and named Bearer tokens
 // share the single tunnel while keeping independent identity attribution.
 type RemoteToken struct {
-	ID       string   `yaml:"id" json:"id"`
-	Token    string   `yaml:"token,omitempty" json:"-"`
-	ReadOnly bool     `yaml:"read_only,omitempty" json:"read_only,omitempty"`
-	Tools    []string `yaml:"tools,omitempty" json:"tools,omitempty"`
+	ID        string   `yaml:"id" json:"id"`
+	Token     string   `yaml:"token,omitempty" json:"-"`
+	Disabled  bool     `yaml:"disabled,omitempty" json:"disabled,omitempty"`
+	ReadOnly  bool     `yaml:"read_only,omitempty" json:"read_only,omitempty"`
+	Tools     []string `yaml:"tools,omitempty" json:"tools,omitempty"`
+	ExpiresAt int64    `yaml:"expires_at,omitempty" json:"expires_at,omitempty"`
 }
 
-// RemoteGrant restricts one remote MCP wire. ReadOnly limits the wire to tools annotated
-// readOnlyHint=true and destructiveHint=false; non-empty Tools restricts to an explicit allowlist.
+// RemoteGrant restricts one caller. Workflows mode always enforces the allowlist,
+// including an empty list. Legacy read-only restrictions can intersect the allowlist.
 type RemoteGrant struct {
-	ReadOnly bool     `yaml:"read_only,omitempty" json:"read_only,omitempty"`
-	Tools    []string `yaml:"tools,omitempty" json:"tools,omitempty"`
+	Mode      string   `yaml:"mode,omitempty" json:"mode,omitempty"`
+	ReadOnly  bool     `yaml:"read_only,omitempty" json:"read_only,omitempty"`
+	Tools     []string `yaml:"tools,omitempty" json:"tools,omitempty"`
+	ExpiresAt int64    `yaml:"expires_at,omitempty" json:"expires_at,omitempty"`
 }
 
 // ClientGrant authorizes one same-computer native client (such as StuDev Windows)
 // on the local-only plane with its own scoped token. It never grants machine MCP control.
 type ClientGrant struct {
-	ID           string            `yaml:"id"`
-	Token        string            `yaml:"token,omitempty"`
-	BrowserID    string            `yaml:"browser_id,omitempty"`
-	Capabilities map[string]string `yaml:"capabilities,omitempty"`
+	ID           string            `yaml:"id" json:"id"`
+	Token        string            `yaml:"token,omitempty" json:"-"`
+	Disabled     bool              `yaml:"disabled,omitempty" json:"disabled,omitempty"`
+	BrowserID    string            `yaml:"browser_id,omitempty" json:"browser_id,omitempty"`
+	Capabilities map[string]string `yaml:"capabilities,omitempty" json:"capabilities,omitempty"`
+	ExpiresAt    int64             `yaml:"expires_at,omitempty" json:"expires_at,omitempty"`
 }
 
 // A web page selects a named capability, never a browser tab or target URL.
 // The owner grants a site: its registrable domain with every subdomain under one scheme (https://chaoxing.com covers
 // https://mooc1.chaoxing.com), or one exact origin for a local address or a port (http://127.0.0.1:4321).
-//
-// Two switches are the owner's authorization, kept even when nothing is ticked beneath them: Use lets the site use
-// this computer (the page tools and machine tools listed below it, and nothing while it is off); Provide lets
-// the site's own page tools, today's and those an AI distils later, be lent to other sites.
 type WebGrant struct {
-	Site         string            `yaml:"site"`
-	Use          bool              `yaml:"use,omitempty"`
-	Provide      bool              `yaml:"provide,omitempty"`
-	Capabilities map[string]string `yaml:"capabilities,omitempty"`
-	// Tools names built-in machine tools (files, processes, desktop, browser) the owner lends this website.
-	// Each keeps its read-only or changing annotation, which the website must respect when asking its person.
-	Tools []string `yaml:"tools,omitempty"`
+	Site         string            `yaml:"site" json:"site"`
+	Use          bool              `yaml:"use,omitempty" json:"use,omitempty"`
+	Provide      bool              `yaml:"provide,omitempty" json:"provide,omitempty"`
+	Mode         string            `yaml:"mode,omitempty" json:"mode,omitempty"` // "capabilities" (default) | "read_only" | "full"
+	Capabilities map[string]string `yaml:"capabilities,omitempty" json:"capabilities,omitempty"`
+	// Tools names built-in or non-tab capabilities the owner lends this website.
+	Tools     []string `yaml:"tools,omitempty" json:"tools,omitempty"`
+	ExpiresAt int64    `yaml:"expires_at,omitempty" json:"expires_at,omitempty"`
 }
 
 type Browser struct {
@@ -218,6 +224,7 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfg.NormalizeRemoteGrants()
 	return cfg, nil
 }
 
@@ -240,10 +247,10 @@ func read(path string) (*Config, error) {
 }
 
 func resolvePaths(cfg *Config, path string) {
-	if cfg.Capabilities.Directory != "" && !filepath.IsAbs(cfg.Capabilities.Directory) {
-		resolved, err := filepath.Abs(filepath.Join(filepath.Dir(path), cfg.Capabilities.Directory))
+	if cfg.Workflows.Directory != "" && !filepath.IsAbs(cfg.Workflows.Directory) {
+		resolved, err := filepath.Abs(filepath.Join(filepath.Dir(path), cfg.Workflows.Directory))
 		if err == nil {
-			cfg.Capabilities.Directory = resolved
+			cfg.Workflows.Directory = resolved
 		}
 	}
 }
@@ -259,6 +266,18 @@ func Resolve(path string, overrides Overrides) (*Config, error) {
 	applyEnvironment(cfg, os.LookupEnv)
 	applyOverrides(cfg, overrides)
 	applyDefaults(cfg)
+	cfg.NormalizeRemoteGrants()
+	for i := range cfg.Grants.Remote.Bindings {
+		b := &cfg.Grants.Remote.Bindings[i]
+		if b.Kind == RemoteBearer && b.Subject != "" {
+			if token := os.Getenv(RemoteTokenEnvVar(b.Subject)); token != "" {
+				if !ValidRemoteToken(token) {
+					return nil, fmt.Errorf("invalid environment credential for remote binding %q", b.ID)
+				}
+				b.EffectiveDigest = RemoteTokenDigest(token)
+			}
+		}
+	}
 	resolvePaths(cfg, path)
 	cfg.Path = path
 	return cfg, nil
@@ -269,6 +288,7 @@ func Save(path string, cfg *Config) (string, error) {
 		return "", errors.New("configuration cannot be nil")
 	}
 	applyDefaults(cfg)
+	cfg.NormalizeRemoteGrants()
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
 		return "", fmt.Errorf("encode configuration: %w", err)
@@ -339,11 +359,6 @@ func applyEnvironment(cfg *Config, lookup func(string) (string, bool)) {
 		}
 		if cfg.Grants.Clients[i].ID != "" {
 			assign(ClientTokenEnvVar(cfg.Grants.Clients[i].ID), &cfg.Grants.Clients[i].Token)
-		}
-	}
-	for i := range cfg.Grants.Remote.Tokens {
-		if cfg.Grants.Remote.Tokens[i].ID != "" {
-			assign(RemoteTokenEnvVar(cfg.Grants.Remote.Tokens[i].ID), &cfg.Grants.Remote.Tokens[i].Token)
 		}
 	}
 }

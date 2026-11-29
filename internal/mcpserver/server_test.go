@@ -117,24 +117,23 @@ func callOK(t *testing.T, sess *mcp.ClientSession, name string, args map[string]
 	return res
 }
 
-func TestMinimalFourPrimitiveCatalog(t *testing.T) {
+func TestMinimalThreePrimitiveCatalog(t *testing.T) {
 	sess, _ := testSession(t, nil, false)
 	listed, err := sess.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]bool{
-		"run":                true,
-		"wait":               true,
-		"session":            true,
-		"capability_propose": true,
+		"run":     true,
+		"wait":    true,
+		"session": true,
 	}
 	if len(listed.Tools) != len(want) {
 		names := make([]string, len(listed.Tools))
 		for i, tl := range listed.Tools {
 			names[i] = tl.Name
 		}
-		t.Fatalf("expected exactly 4 orthogonal primitives %v, got %d: %v", want, len(listed.Tools), names)
+		t.Fatalf("expected exactly 3 orthogonal primitives %v, got %d: %v", want, len(listed.Tools), names)
 	}
 	for _, tl := range listed.Tools {
 		if !want[tl.Name] {

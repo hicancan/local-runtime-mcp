@@ -124,6 +124,33 @@ func (f *fixture) code() string {
 	return f.approve(ticket, cookies)
 }
 
+func TestDisabledOAuthBindingRequiresCurrentConsent(t *testing.T) {
+	f := newFixture(t)
+	var notBefore time.Time
+	enabled := true
+	f.server.clientAccess = func(id string, issued time.Time) bool {
+		return id == testClient && enabled && !issued.Before(notBefore)
+	}
+	old := f.tokens()
+	enabled = false
+	w := f.request(http.MethodGet, "/oauth/authorize?"+authorizeParams().Encode(), nil, nil, false)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("disabled OAuth binding allowed consent: %d", w.Code)
+	}
+	f.advance(time.Second)
+	notBefore, enabled = f.now, true
+	w = f.request(http.MethodPost, "/oauth/token", url.Values{
+		"grant_type": {"refresh_token"}, "refresh_token": {old.RefreshToken},
+	}, nil, true)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("old grant was refreshed after rebinding the OAuth client: %d", w.Code)
+	}
+	fresh := f.tokens()
+	if _, issued, ok := f.server.AuthenticateBearerGrant(fresh.AccessToken); !ok || issued.Before(notBefore) {
+		t.Fatal("fresh grant did not retain the new consent time")
+	}
+}
+
 func TestConsentPolicyAllowsBrowserCallbackChain(t *testing.T) {
 	f := newFixture(t)
 	w := f.request(http.MethodGet, "/oauth/authorize?"+authorizeParams().Encode(), nil, nil, false)

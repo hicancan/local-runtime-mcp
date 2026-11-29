@@ -68,7 +68,7 @@ async function paintTab(tab) {
 async function refreshIcons() {
     if (browserConnected) {
         try {
-            grantView = await grants('get', '');
+            grantView = await grants('');
         }
         catch {
             grantView = null;

@@ -3,7 +3,7 @@
     "message": "Local Runtime MCP"
   },
   "extDescription": {
-    "message": "Lend this computer's tools to the websites you choose, and let websites offer theirs."
+    "message": "Allow selected websites to invoke workflows on this computer."
   },
   "connected": {
     "message": "Connected to lrmcp"
@@ -15,30 +15,6 @@
         "content": "$1"
       }
     }
-  },
-  "tunnelsTitle": {
-    "message": "Remote wires (hot-plug)"
-  },
-  "tunnelsHint": {
-    "message": "Plug or unplug cloud access live without restarting the daemon. Tick Read-only to restrict that wire to read-only tools."
-  },
-  "wireOpenAI": {
-    "message": "OpenAI Tunnel"
-  },
-  "wireCloudflare": {
-    "message": "Cloudflare Tunnel"
-  },
-  "wireHTTP": {
-    "message": "Public HTTP (9316)"
-  },
-  "remoteReadOnly": {
-    "message": "Read-only tools only"
-  },
-  "tunnelAttached": {
-    "message": "Remote wire attached"
-  },
-  "tunnelDetached": {
-    "message": "Remote wire detached"
   },
   "stopDesktop": {
     "message": "Stop desktop control now"
@@ -56,34 +32,10 @@
     "message": "Studio"
   },
   "notAWebsite": {
-    "message": "Open a website to manage what it may use or provide."
+    "message": "Open a website to manage its access."
   },
   "usesTitle": {
-    "message": "Let this site use this computer"
-  },
-  "usesHint": {
-    "message": "The switch is your permission; tick below what this site may use. Tools marked “changes” ask you first unless the site is set to automatic."
-  },
-  "providesTitle": {
-    "message": "Offer this site's tools"
-  },
-  "providesHint": {
-    "message": "The switch is your permission for this site to lend its page tools, now and as an AI distils new ones. Choose below which sites may use each."
-  },
-  "noPageTools": {
-    "message": "No page tools yet. With this on, an AI can explore the site and save tools for you to approve."
-  },
-  "noConsumers": {
-    "message": "No site uses this computer yet. Turn that on from the site first."
-  },
-  "groupRead": {
-    "message": "Reads"
-  },
-  "groupChange": {
-    "message": "Changes"
-  },
-  "groupPage": {
-    "message": "Page tools"
+    "message": "Allow this website to use local workflows"
   },
   "saved": {
     "message": "Saved"
@@ -95,95 +47,5 @@
         "content": "$1"
       }
     }
-  },
-  "tool_filesystem_list": {
-    "message": "List a folder"
-  },
-  "tool_filesystem_stat": {
-    "message": "Inspect a file"
-  },
-  "tool_filesystem_read_text": {
-    "message": "Read a text file"
-  },
-  "tool_filesystem_write_text": {
-    "message": "Write a text file"
-  },
-  "tool_filesystem_patch_text": {
-    "message": "Edit a text file"
-  },
-  "tool_filesystem_search_text": {
-    "message": "Search files"
-  },
-  "tool_image_read": {
-    "message": "Read an image"
-  },
-  "tool_process_run": {
-    "message": "Run a program"
-  },
-  "tool_process_continue": {
-    "message": "Continue a program"
-  },
-  "tool_browser_status": {
-    "message": "Browser status"
-  },
-  "tool_browser_tabs": {
-    "message": "List browser tabs"
-  },
-  "tool_browser_open": {
-    "message": "Open a tab"
-  },
-  "tool_browser_close": {
-    "message": "Close a tab"
-  },
-  "tool_browser_navigate": {
-    "message": "Navigate a tab"
-  },
-  "tool_browser_snapshot": {
-    "message": "Read a page"
-  },
-  "tool_browser_screenshot": {
-    "message": "Capture a page"
-  },
-  "tool_browser_action": {
-    "message": "Act on a page"
-  },
-  "tool_computer_control": {
-    "message": "Take the desktop"
-  },
-  "tool_computer_targets": {
-    "message": "List screens and windows"
-  },
-  "tool_computer_state": {
-    "message": "Look at the screen"
-  },
-  "tool_computer_wait": {
-    "message": "Wait for something on screen"
-  },
-  "tool_computer_action": {
-    "message": "Act on the desktop"
-  },
-  "tool_agent_report": {
-    "message": "Post progress note"
-  },
-  "groupProposals": {
-    "message": "Proposed by AI · awaiting you"
-  },
-  "showCode": {
-    "message": "Show the code"
-  },
-  "approve": {
-    "message": "Approve"
-  },
-  "reject": {
-    "message": "Reject"
-  },
-  "approved": {
-    "message": "Approved — the tool is live"
-  },
-  "rejected": {
-    "message": "Rejected"
-  },
-  "replaces": {
-    "message": "replaces the current version"
   }
 }

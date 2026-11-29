@@ -3,6 +3,7 @@ package runtimehost
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/hicancan/local-runtime-mcp/internal/browser"
 	"github.com/hicancan/local-runtime-mcp/internal/capability"
 	"github.com/hicancan/local-runtime-mcp/internal/config"
+	"github.com/hicancan/local-runtime-mcp/internal/transport"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -43,7 +45,7 @@ func TestGrantChangesGoBackToTheFileAndNothingElse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := newGrantStore(nil, config.RemoteGrants{}, path, registry, fixtureMachine(t), nil, nil, nil)
+	store := newGrantStore(nil, config.RemoteGrants{}, nil, path, registry, fixtureMachine(t), nil, nil)
 	if err := store.set(config.WebGrant{Site: "https://studev.example", Use: true, Tools: []string{"echo_read"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +75,7 @@ func TestLentMachineToolsAreListedWithAnnotationsAndRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := newGrantStore([]config.WebGrant{{Site: "https://studev.example", Use: true, Tools: []string{"echo_read"}}}, config.RemoteGrants{}, "", registry, fixtureMachine(t), nil, nil, nil)
+	store := newGrantStore([]config.WebGrant{{Site: "https://studev.example", Use: true, Tools: []string{"echo_read"}}}, config.RemoteGrants{}, nil, "", registry, fixtureMachine(t), nil, nil)
 	handler := webHandler(store, registry, nil)
 	source := browser.WebSource{Origin: "https://studev.example"}
 	listed, err := handler(context.Background(), source, browser.WebRequest{Method: "capabilities.list", Params: json.RawMessage(`{}`)}, nil)
@@ -110,17 +112,17 @@ func TestSwitchesAreKeptWithNothingTickedAndProvidingGuardsPageTools(t *testing.
 	if err := os.MkdirAll(filepath.Join(dir, "icourse"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "icourse", "outline.json"), []byte(`{"description":"Read the outline.","inputSchema":{"type":"object"},"outputSchema":{"type":"object"},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"origins":["https://www.icourse163.org"]}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "icourse", "outline.json"), []byte(`{"description":"Read the outline.","scopes":["tab"],"inputSchema":{"type":"object"},"outputSchema":{"type":"object"},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"origins":["https://www.icourse163.org"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "icourse", "outline.js"), []byte(`return {};`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "icourse", "outline.js"), []byte(`async (_input, { tab }) => await tab.eval(() => ({}))`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	registry, err := capability.Load(dir, &unavailableTabs{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := newGrantStore(nil, config.RemoteGrants{}, path, registry, fixtureMachine(t), nil, nil, nil)
+	store := newGrantStore(nil, config.RemoteGrants{}, nil, path, registry, fixtureMachine(t), nil, nil)
 	if err := store.set(config.WebGrant{Site: "https://icourse163.org", Provide: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -169,17 +171,43 @@ func (f *fakeTunnelCtrl) Up(name string, _ time.Duration) ([]TunnelStatus, error
 	return f.Status(), nil
 }
 func (f *fakeTunnelCtrl) Down(name string) ([]TunnelStatus, error) {
-	delete(f.active, name)
+	if name == "all" {
+		clear(f.active)
+	} else {
+		delete(f.active, name)
+	}
 	return f.Status(), nil
 }
 func (f *fakeTunnelCtrl) AttachedClients() int { return 3 }
 
-func TestRemoteGrantsLiveFilterAndExtensionTunnelControls(t *testing.T) {
+func TestUnifiedExternalAccessModel(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	path := filepath.Join(t.TempDir(), "local-runtime-mcp.yaml")
-	if err := os.WriteFile(path, []byte("browser:\n  listen: 127.0.0.1:0\n"), 0o600); err != nil {
+	dir := t.TempDir()
+	wfDir := filepath.Join(dir, "workflows")
+	writeWorkflowFixture(t, wfDir, "demo/read", `{
+		"title": "Demo Read",
+		"description": "Read demo tab",
+		"scopes": ["tab"],
+		"origins": ["https://example.test"],
+		"inputSchema": {"type":"object","properties":{},"additionalProperties":false},
+		"outputSchema": {"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false},
+		"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+	}`, "async () => ({ ok: true })")
+	writeWorkflowFixture(t, wfDir, "demo/export", `{
+		"title": "Demo Export",
+		"description": "Browser + fs export",
+		"scopes": ["browser","fs.write"],
+		"origins": ["https://example.test"],
+		"inputSchema": {"type":"object","properties":{},"additionalProperties":false},
+		"outputSchema": {"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false},
+		"annotations": {"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}
+	}`, "async () => ({ ok: true })")
+
+	path := filepath.Join(dir, "local-runtime-mcp.yaml")
+	yamlText := "browser:\n  listen: 127.0.0.1:0\nworkflows:\n  directory: " + filepath.ToSlash(wfDir) + "\ngrants:\n  clients:\n    - id: studev-win\n      token: " + strings.Repeat("s", 32) + "\n  remote:\n    tokens:\n      - id: bearer-1\n        token: " + strings.Repeat("d", 32) + "\n"
+	if err := os.WriteFile(path, []byte(yamlText), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.Resolve(path, config.Overrides{})
@@ -192,64 +220,164 @@ func TestRemoteGrantsLiveFilterAndExtensionTunnelControls(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = host.Close(context.Background()) })
 
-	ctrl := &fakeTunnelCtrl{active: map[string]bool{}}
+	ctrl := &fakeTunnelCtrl{active: map[string]bool{"cloudflare": true}}
 	host.SetTunnelController(ctrl)
 
-	// Connect an in-memory client to the OpenAI remote server.
-	cSide, sSide := mcp.NewInMemoryTransports()
-	if _, err := host.RemoteServer("openai").Connect(ctx, sSide, nil); err != nil {
+	if _, err := host.AddWebSite("studev.cn", []string{"demo.read"}, 0); err != nil {
 		t.Fatal(err)
 	}
-	session, err := mcp.NewClient(&mcp.Implementation{Name: "remote-openai", Version: "1"}, nil).Connect(ctx, cSide, nil)
+	snap, err := host.AddWebSite("https://hicancan.top", []string{"demo.export"}, 3600)
+	if err != nil || len(snap.Entries) != 4 || len(snap.Tunnels) != 3 || snap.ActiveExternal != 4 {
+		t.Fatalf("caller catalog and independent tunnel status: %+v (%v)", snap, err)
+	}
+	if e := snap.Entries[0]; e.ID != "bearer-1" || e.Kind != "remote" || len(e.Bindings) != 1 {
+		t.Fatalf("migration lost the named bearer: %+v", e)
+	}
+	tunnelEnabled, disabled := true, false
+	if _, err := host.SetAccess(AccessUpdate{Kind: "binding", ID: "bearer:bearer-1", Enabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []*bool{&disabled, &tunnelEnabled} {
+		if _, err := host.SetAccess(AccessUpdate{Kind: "tunnel", ID: "cloudflare", Enabled: enabled}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap = host.AccessSnapshot()
+	if binding := snap.Entries[0].Bindings[0]; binding.Enabled || binding.State != "stopped" {
+		t.Fatalf("cycling a transport revived a disabled binding: %+v", binding)
+	}
+	if _, err := host.SetAccess(AccessUpdate{Kind: "tunnel", ID: "cloudflare", Mode: "full"}); err == nil {
+		t.Fatal("transport accepted a caller policy")
+	}
+	if _, err := host.SetAccess(AccessUpdate{Kind: "client", ID: "studev-win", SetFlows: true, Workflows: []string{"demo.read"}}); err != nil {
+		t.Fatal(err)
+	}
+	if clients := host.grants.liveClients(); len(clients) != 1 || clients[0].Capabilities["demo.read"] == "" {
+		t.Fatalf("local app grant changed incorrectly: %+v", clients)
+	}
+	snap, err = host.DisconnectAllExternal()
+	if err != nil || snap.ActiveExternal != 0 || !ctrl.active["cloudflare"] {
+		t.Fatalf("disable callers must preserve tunnel state: %+v (%v)", snap, err)
+	}
+	if snap.Entries[0].Bindings[0].Enabled {
+		t.Fatal("disable callers revived a disabled binding")
+	}
+	snap, err = host.RemoveClient("studev-win")
+	if err != nil || len(snap.Entries) != 3 {
+		t.Fatalf("remove local app: %+v (%v)", snap, err)
+	}
+}
+
+func TestCallerPoliciesAndBearerIssuanceOverHTTP(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	path := filepath.Join(t.TempDir(), config.FileName)
+	cfg := config.Default()
+	cfg.Path = path
+	host, err := Start(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = session.Close() })
-
-	full, err := session.ListTools(ctx, nil)
-	if err != nil || len(full.Tools) != 3 {
-		t.Fatalf("expected 3 remote core tools initially (run, wait, session), got %d (%v)", len(full.Tools), err)
+	t.Cleanup(func() { _ = host.Close(context.Background()) })
+	for _, id := range []string{"owner", "other"} {
+		if _, err := host.AddRemoteCaller(AddRemoteCaller{ID: id}); err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	// Switch OpenAI remote wire to read-only via the extension grant handler.
-	if _, err := host.grants.handle("set_remote_grant", "https://example.com", json.RawMessage(`{"target":"openai","grant":{"read_only":true}}`)); err != nil {
-		t.Fatal(err)
-	}
-	ro, err := session.ListTools(ctx, nil)
-	if err != nil || len(ro.Tools) != 3 {
-		t.Fatalf("expected 3 read-only-capable tools, got %d (%v)", len(ro.Tools), err)
-	}
-	// Verify mutating SDK operation inside `run` is enforced as read-only!
-	mutRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "run",
-		Arguments: map[string]any{
-			"title": "Attempt write under read-only wire",
-			"code":  `await proc.run("echo", ["nope"]);`,
-		},
-	})
-	if err != nil || !mutRes.IsError {
-		t.Fatalf("mutating proc.run leaked through read-only remote wire: err=%v res=%+v", err, mutRes)
-	}
-
-	// Verify persistence in YAML.
-	saved, err := config.Load(path)
-	if err != nil || !saved.Grants.Remote.OpenAI.ReadOnly {
-		t.Fatalf("remote grant not persisted: %+v (%v)", saved.Grants.Remote, err)
-	}
-
-	// Toggle tunnel via extension grant handler.
-	viewAny, err := host.grants.handle("tunnel_up", "", json.RawMessage(`{"name":"openai","ttl_seconds":60}`))
+	_, first, err := host.AddRemoteBinding(AddRemoteBinding{CallerID: "owner", Kind: "bearer", Subject: "first"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := json.Marshal(viewAny)
-	if !strings.Contains(string(raw), `"attached_clients":3`) || !ctrl.active["openai"] {
-		t.Fatalf("extension tunnel_up did not reflect state: %s", raw)
-	}
-	if _, err := host.grants.handle("tunnel_down", "", json.RawMessage(`{"name":"openai"}`)); err != nil {
+	snap, second, err := host.AddRemoteBinding(AddRemoteBinding{CallerID: "other", Kind: "bearer", Subject: "second"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if ctrl.active["openai"] {
-		t.Fatal("extension tunnel_down did not detach wire")
+	data, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(data), first) || strings.Contains(string(data), second) {
+		t.Fatal("issued bearer was persisted in plaintext")
 	}
+	public, _ := json.Marshal(snap)
+	if strings.Contains(string(public), first) || strings.Contains(string(public), config.RemoteTokenDigest(first)) {
+		t.Fatal("access view included bearer credential data")
+	}
+	endpoint, _ := multiIngressHTTP(t, ctx, host, transport.HTTPConfig{Listen: "127.0.0.1:0", Authorize: host.AuthorizeRemote})
+	connect := func(token string) *mcp.ClientSession {
+		t.Helper()
+		client := mcp.NewClient(&mcp.Implementation{Name: "local test"}, nil)
+		session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint:             endpoint,
+			HTTPClient:           &http.Client{Transport: callerRoundTripper{token}},
+			DisableStandaloneSSE: true,
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = session.Close() })
+		return session
+	}
+	owner, other := connect(first), connect(second)
+	assertToolCount := func(session *mcp.ClientSession, n int) {
+		t.Helper()
+		got, err := session.ListTools(ctx, nil)
+		if err != nil || len(got.Tools) != n {
+			t.Fatalf("expected %d tools, got %+v (%v)", n, got, err)
+		}
+	}
+	assertToolCount(owner, 0)
+	assertToolCount(other, 0)
+	for _, id := range []string{"owner", "other"} {
+		if _, err := host.SetAccess(AccessUpdate{Kind: "remote", ID: id, Mode: "full"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertToolCount(owner, 3)
+	run := func(session *mcp.ClientSession, code string) string {
+		t.Helper()
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "run", Arguments: map[string]any{
+			"title":      "Verify independent remote state",
+			"session_id": "http:shared-label",
+			"code":       code,
+		}})
+		if err != nil || res.IsError {
+			t.Fatalf("run failed: %+v (%v)", res, err)
+		}
+		return res.Content[0].(*mcp.TextContent).Text
+	}
+	run(owner, `var marker = "owner-value";`)
+	if got := run(other, `return typeof marker;`); !strings.Contains(got, `"value":"undefined"`) {
+		t.Fatalf("another authenticated caller shared VM state: %s", got)
+	}
+	if _, err := host.SetAccess(AccessUpdate{Kind: "remote", ID: "owner", Mode: "read_only"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := owner.CallTool(ctx, &mcp.CallToolParams{Name: "run", Arguments: map[string]any{
+		"title": "Reject mutating proc call", "code": `await proc.run("echo", ["nope"]);`,
+	}})
+	if err != nil || !res.IsError {
+		t.Fatalf("read-only restriction failed: %+v (%v)", res, err)
+	}
+	if _, err := host.SetAccess(AccessUpdate{Kind: "remote", ID: "owner", Mode: "workflows", SetFlows: true}); err != nil {
+		t.Fatal(err)
+	}
+	assertToolCount(owner, 0)
+	assertToolCount(other, 3)
+	if _, err := host.RemoveRemoteAccess("binding", "bearer:first"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := host.AuthorizeRemote(transport.RemoteIdentity{Kind: "bearer", Channel: "http", Subject: first}); ok {
+		t.Fatal("revoked bearer still authenticates")
+	}
+	if a, ok := host.AuthorizeRemote(transport.RemoteIdentity{Kind: "bearer", Channel: "http", Subject: second}); !ok || a.CallerID != "other" {
+		t.Fatal("revocation disturbed another caller")
+	}
+}
+
+type callerRoundTripper struct{ token string }
+
+func (t callerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Set("Authorization", "Bearer "+t.token)
+	req.Header.Set("X-LRMCP-Agent", "shared-label")
+	req.Header.Set("CF-Connecting-IP", "127.0.0.1")
+	return http.DefaultTransport.RoundTrip(req)
 }

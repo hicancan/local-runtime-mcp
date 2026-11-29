@@ -1,4 +1,4 @@
-// Package ui serves the embedded local-only Sovereign Activity & Audit Studio
+// Package ui serves the embedded local-only Sovereign Activity & Workflow Studio
 // mounted strictly under 127.0.0.1:9317/ui with single-use bootstrap auth.
 package ui
 
@@ -51,22 +51,38 @@ type StatusSnapshot struct {
 	Tunnels        []runtimehost.TunnelStatus    `json:"tunnels"`
 	RemoteGrants   config.RemoteGrants           `json:"remote_grants"`
 	WebGrants      []config.WebGrant             `json:"web_grants"`
+	Access         runtimehost.AccessSnapshot    `json:"access"`
 	AuditStats     audit.Stats                   `json:"audit_stats"`
 }
 
 // Backend supplies the live Host and IngressManager actions to the Studio UI.
 type Backend struct {
-	Audit           *audit.Store
-	Status          func(ctx context.Context) StatusSnapshot
-	TunnelUp        func(name string, ttl time.Duration) ([]runtimehost.TunnelStatus, error)
-	TunnelDown      func(name string) ([]runtimehost.TunnelStatus, error)
-	SetRemoteGrant  func(target string, grant config.RemoteGrant) (config.RemoteGrants, error)
-	StopDesktop     func()
-	Proposals       func() []capability.Proposal
-	ApproveProposal func(name string) error
-	RejectProposal  func(name string) error
-	KickSession     func(sessionID string) bool
-	ConnectBrowser  func(ctx context.Context, browserID string) (browser.InstanceStatus, error)
+	Audit                 *audit.Store
+	Status                func(ctx context.Context) StatusSnapshot
+	AccessSnapshot        func() runtimehost.AccessSnapshot
+	SetAccess             func(upd runtimehost.AccessUpdate) (runtimehost.AccessSnapshot, error)
+	AddRemoteCaller       func(runtimehost.AddRemoteCaller) (runtimehost.AccessSnapshot, error)
+	AddRemoteBinding      func(runtimehost.AddRemoteBinding) (runtimehost.AccessSnapshot, string, error)
+	RemoveRemoteAccess    func(kind, id string) (runtimehost.AccessSnapshot, error)
+	AddWebSite            func(site string, workflows []string, ttlSeconds int64) (runtimehost.AccessSnapshot, error)
+	RemoveWebSite         func(site string) (runtimehost.AccessSnapshot, error)
+	RemoveClient          func(id string) (runtimehost.AccessSnapshot, error)
+	DisconnectAllExternal func() (runtimehost.AccessSnapshot, error)
+	ManageWorkflows       func() []capability.ManagedCapability
+	InspectWorkflow       func(name string, limit int) (capability.CapabilityDetail, error)
+	SaveWorkflow          func(name string, defJSON []byte, script, message string) (capability.ManagedCapability, error)
+	ToggleWorkflow        func(name string, enabled bool) (capability.ManagedCapability, error)
+	DeleteWorkflow        func(name string) error
+	WorkflowDiff          func(name, commit string) (string, error)
+	RollbackWorkflow      func(name, commit string) (capability.ManagedCapability, error)
+	CommitWorkflow        func(name, message string) error
+	ResolveWorkflowPath   func(name, target string) (string, error)
+	ImportWorkflows       func(repoURL, ref string, selected []string) (capability.ImportResult, error)
+	WorkflowRemoteStatus  func() (capability.GitRemoteStatus, error)
+	SyncWorkflowRemote    func(action, remoteURL string) (capability.GitRemoteStatus, error)
+	StopDesktop           func()
+	KickSession           func(sessionID string) bool
+	ConnectBrowser        func(ctx context.Context, browserID string) (browser.InstanceStatus, error)
 }
 
 // Studio serves /ui and /ui/api/* behind single-use bootstrap cookie auth.
@@ -246,7 +262,7 @@ func (s *Studio) registerRoutes() {
 	})
 
 	s.mux.HandleFunc("GET /ui/api/sessions", func(w http.ResponseWriter, r *http.Request) {
-		limit := parseIntQuery(r, "limit", 120, 1, 500)
+		limit := parseIntQuery(r, "limit", 200, 1, 500)
 		sessions, err := s.backend.Audit.ListSessions(limit)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "audit_error", err.Error())
@@ -327,92 +343,397 @@ func (s *Studio) registerRoutes() {
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": res, "stats": stats})
 	})
 
-	s.mux.HandleFunc("GET /ui/api/proposals", func(w http.ResponseWriter, _ *http.Request) {
-		list := []capability.Proposal{}
-		if s.backend.Proposals != nil {
-			list = s.backend.Proposals()
+	// --- Workflows (CRUD + Enable/Disable + Per-Workflow Git History & Rollback + Local Open) ---
+
+	s.mux.HandleFunc("GET /ui/api/workflows", func(w http.ResponseWriter, _ *http.Request) {
+		list := []capability.ManagedCapability{}
+		if s.backend.ManageWorkflows != nil {
+			list = s.backend.ManageWorkflows()
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"proposals": list})
+		writeJSON(w, http.StatusOK, map[string]any{"workflows": list})
 	})
 
-	s.mux.HandleFunc("POST /ui/api/proposals/approve", func(w http.ResponseWriter, r *http.Request) {
+	s.mux.HandleFunc("GET /ui/api/workflows/detail", func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimSpace(r.URL.Query().Get("name"))
+		if name == "" || s.backend.InspectWorkflow == nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "workflow name is required.")
+			return
+		}
+		limit := parseIntQuery(r, "limit", 40, 1, 100)
+		detail, err := s.backend.InspectWorkflow(name, limit)
+		if err != nil {
+			writeJSONError(w, http.StatusNotFound, "workflow_not_found", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, detail)
+	})
+
+	s.mux.HandleFunc("GET /ui/api/workflows/diff", func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimSpace(r.URL.Query().Get("name"))
+		commit := strings.TrimSpace(r.URL.Query().Get("commit"))
+		if name == "" || commit == "" || s.backend.WorkflowDiff == nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "name and commit are required.")
+			return
+		}
+		diff, err := s.backend.WorkflowDiff(name, commit)
+		if err != nil {
+			writeJSONError(w, http.StatusUnprocessableEntity, "diff_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"diff": diff})
+	})
+
+	s.mux.HandleFunc("POST /ui/api/workflows/save", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name           string `json:"name"`
+			DefinitionJSON string `json:"definition_json"`
+			Script         string `json:"script"`
+			Message        string `json:"message"`
+		}
+		if err := decodeJSONLimit(w, r, &req, 2<<20); err != nil || strings.TrimSpace(req.Name) == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "name, definition_json, and script are required.")
+			return
+		}
+		if s.backend.SaveWorkflow == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Workflow saving is unavailable.")
+			return
+		}
+		if _, err := s.backend.SaveWorkflow(req.Name, []byte(req.DefinitionJSON), req.Script, req.Message); err != nil {
+			writeJSONError(w, http.StatusUnprocessableEntity, "save_failed", err.Error())
+			return
+		}
+		detail, _ := s.backend.InspectWorkflow(req.Name, 40)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"detail":    detail,
+			"workflows": s.backend.ManageWorkflows(),
+		})
+	})
+
+	s.mux.HandleFunc("POST /ui/api/workflows/toggle", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name    string `json:"name"`
+			Enabled bool   `json:"enabled"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || strings.TrimSpace(req.Name) == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "name and enabled are required.")
+			return
+		}
+		if s.backend.ToggleWorkflow == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Workflow toggle is unavailable.")
+			return
+		}
+		if _, err := s.backend.ToggleWorkflow(req.Name, req.Enabled); err != nil {
+			writeJSONError(w, http.StatusUnprocessableEntity, "toggle_failed", err.Error())
+			return
+		}
+		detail, _ := s.backend.InspectWorkflow(req.Name, 40)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"detail":    detail,
+			"workflows": s.backend.ManageWorkflows(),
+		})
+	})
+
+	s.mux.HandleFunc("POST /ui/api/workflows/delete", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Name string `json:"name"`
 		}
-		if err := decodeJSON(w, r, &req); err != nil || req.Name == "" {
-			writeJSONError(w, http.StatusBadRequest, "invalid_request", "Proposal name is required.")
+		if err := decodeJSON(w, r, &req); err != nil || strings.TrimSpace(req.Name) == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "name is required.")
 			return
 		}
-		if err := s.backend.ApproveProposal(req.Name); err != nil {
-			writeJSONError(w, http.StatusUnprocessableEntity, "approve_failed", err.Error())
+		if s.backend.DeleteWorkflow == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Workflow deletion is unavailable.")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "proposals": s.backend.Proposals()})
+		if err := s.backend.DeleteWorkflow(req.Name); err != nil {
+			writeJSONError(w, http.StatusUnprocessableEntity, "delete_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"workflows": s.backend.ManageWorkflows(),
+		})
 	})
 
-	s.mux.HandleFunc("POST /ui/api/proposals/reject", func(w http.ResponseWriter, r *http.Request) {
+	s.mux.HandleFunc("POST /ui/api/workflows/rollback", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Name string `json:"name"`
+			Name   string `json:"name"`
+			Commit string `json:"commit"`
 		}
-		if err := decodeJSON(w, r, &req); err != nil || req.Name == "" {
-			writeJSONError(w, http.StatusBadRequest, "invalid_request", "Proposal name is required.")
+		if err := decodeJSON(w, r, &req); err != nil || strings.TrimSpace(req.Name) == "" || strings.TrimSpace(req.Commit) == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "name and commit are required.")
 			return
 		}
-		if err := s.backend.RejectProposal(req.Name); err != nil {
-			writeJSONError(w, http.StatusUnprocessableEntity, "reject_failed", err.Error())
+		if s.backend.RollbackWorkflow == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Workflow rollback is unavailable.")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "proposals": s.backend.Proposals()})
+		if _, err := s.backend.RollbackWorkflow(req.Name, req.Commit); err != nil {
+			writeJSONError(w, http.StatusUnprocessableEntity, "rollback_failed", err.Error())
+			return
+		}
+		detail, _ := s.backend.InspectWorkflow(req.Name, 40)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"detail":    detail,
+			"workflows": s.backend.ManageWorkflows(),
+		})
 	})
 
-	s.mux.HandleFunc("POST /ui/api/tunnels/up", func(w http.ResponseWriter, r *http.Request) {
+	s.mux.HandleFunc("POST /ui/api/workflows/commit", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Name       string `json:"name"`
-			TTLSeconds int64  `json:"ttl_seconds"`
+			Name    string `json:"name"`
+			Message string `json:"message"`
 		}
-		if err := decodeJSON(w, r, &req); err != nil || req.Name == "" || req.TTLSeconds < 0 {
-			writeJSONError(w, http.StatusBadRequest, "invalid_request", "Wire name and non-negative ttl_seconds required.")
+		if err := decodeJSON(w, r, &req); err != nil || strings.TrimSpace(req.Name) == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "name is required.")
 			return
 		}
-		tunnels, err := s.backend.TunnelUp(req.Name, time.Duration(req.TTLSeconds)*time.Second)
+		if s.backend.CommitWorkflow == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Git commit is unavailable.")
+			return
+		}
+		if err := s.backend.CommitWorkflow(req.Name, req.Message); err != nil {
+			writeJSONError(w, http.StatusUnprocessableEntity, "commit_failed", err.Error())
+			return
+		}
+		detail, _ := s.backend.InspectWorkflow(req.Name, 40)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"detail":    detail,
+			"workflows": s.backend.ManageWorkflows(),
+		})
+	})
+
+	s.mux.HandleFunc("POST /ui/api/workflows/open", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name   string `json:"name"`
+			Target string `json:"target"` // "script" | "definition" | "dir"
+			Reveal bool   `json:"reveal"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || strings.TrimSpace(req.Name) == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "name is required.")
+			return
+		}
+		if s.backend.ResolveWorkflowPath == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Workflow path resolution unavailable.")
+			return
+		}
+		p, err := s.backend.ResolveWorkflowPath(req.Name, req.Target)
 		if err != nil {
-			writeJSONError(w, http.StatusUnprocessableEntity, "tunnel_failed", err.Error())
+			writeJSONError(w, http.StatusNotFound, "path_not_found", err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"tunnels": tunnels})
+		if err := openLocalPath(p, req.Reveal); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "open_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": p})
 	})
 
-	s.mux.HandleFunc("POST /ui/api/tunnels/down", func(w http.ResponseWriter, r *http.Request) {
+	s.mux.HandleFunc("POST /ui/api/workflows/import", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Name string `json:"name"`
+			RepoURL  string   `json:"repo_url"`
+			Ref      string   `json:"ref"`
+			Selected []string `json:"selected"`
 		}
-		if err := decodeJSON(w, r, &req); err != nil || req.Name == "" {
-			writeJSONError(w, http.StatusBadRequest, "invalid_request", "Wire name required.")
+		if err := decodeJSON(w, r, &req); err != nil || strings.TrimSpace(req.RepoURL) == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "repo_url is required.")
 			return
 		}
-		tunnels, err := s.backend.TunnelDown(req.Name)
+		if s.backend.ImportWorkflows == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Workflow Git import is unavailable.")
+			return
+		}
+		res, err := s.backend.ImportWorkflows(req.RepoURL, req.Ref, req.Selected)
 		if err != nil {
-			writeJSONError(w, http.StatusUnprocessableEntity, "tunnel_failed", err.Error())
+			writeJSONError(w, http.StatusUnprocessableEntity, "import_failed", err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"tunnels": tunnels})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "import": res, "workflows": s.backend.ManageWorkflows()})
 	})
 
-	s.mux.HandleFunc("POST /ui/api/remote-grants", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Target string             `json:"target"`
-			Grant  config.RemoteGrant `json:"grant"`
-		}
-		if err := decodeJSON(w, r, &req); err != nil || req.Target == "" {
-			writeJSONError(w, http.StatusBadRequest, "invalid_request", "Target and grant required.")
+	s.mux.HandleFunc("GET /ui/api/workflows/remote", func(w http.ResponseWriter, _ *http.Request) {
+		if s.backend.WorkflowRemoteStatus == nil {
+			writeJSON(w, http.StatusOK, capability.GitRemoteStatus{})
 			return
 		}
-		updated, err := s.backend.SetRemoteGrant(req.Target, req.Grant)
+		st, err := s.backend.WorkflowRemoteStatus()
 		if err != nil {
-			writeJSONError(w, http.StatusUnprocessableEntity, "grant_failed", err.Error())
+			writeJSON(w, http.StatusOK, capability.GitRemoteStatus{})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"remote_grants": updated})
+		writeJSON(w, http.StatusOK, st)
+	})
+
+	s.mux.HandleFunc("POST /ui/api/workflows/sync", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Action    string `json:"action"` // "set_remote" | "pull" | "push"
+			RemoteURL string `json:"remote_url"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || strings.TrimSpace(req.Action) == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "action is required.")
+			return
+		}
+		if s.backend.SyncWorkflowRemote == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Workflow Git sync is unavailable.")
+			return
+		}
+		st, err := s.backend.SyncWorkflowRemote(req.Action, req.RemoteURL)
+		if err != nil {
+			writeJSONError(w, http.StatusUnprocessableEntity, "sync_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "remote": st, "workflows": s.backend.ManageWorkflows()})
+	})
+
+	// --- Unified External Access Control (Websites + Tunnels + Tokens + Local Clients) ---
+
+	s.mux.HandleFunc("GET /ui/api/access", func(w http.ResponseWriter, _ *http.Request) {
+		if s.backend.AccessSnapshot == nil {
+			writeJSON(w, http.StatusOK, runtimehost.AccessSnapshot{})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.backend.AccessSnapshot())
+	})
+
+	s.mux.HandleFunc("POST /ui/api/access/set", func(w http.ResponseWriter, r *http.Request) {
+		var req runtimehost.AccessUpdate
+		if err := decodeJSON(w, r, &req); err != nil || req.Kind == "" || req.ID == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "kind and id are required.")
+			return
+		}
+		if s.backend.SetAccess == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Access control is unavailable.")
+			return
+		}
+		snap, err := s.backend.SetAccess(req)
+		if err != nil {
+			writeJSONError(w, http.StatusUnprocessableEntity, "access_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "access": snap})
+	})
+
+	s.mux.HandleFunc("POST /ui/api/access/caller/add", func(w http.ResponseWriter, r *http.Request) {
+		var req runtimehost.AddRemoteCaller
+		if err := decodeJSON(w, r, &req); err != nil || req.ID == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "A caller ID is required.")
+			return
+		}
+		if s.backend.AddRemoteCaller == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Caller management is unavailable.")
+			return
+		}
+		snap, err := s.backend.AddRemoteCaller(req)
+		if err != nil {
+			writeJSONError(w, http.StatusUnprocessableEntity, "caller_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "access": snap})
+	})
+
+	s.mux.HandleFunc("POST /ui/api/access/binding/add", func(w http.ResponseWriter, r *http.Request) {
+		var req runtimehost.AddRemoteBinding
+		if err := decodeJSON(w, r, &req); err != nil || req.CallerID == "" || req.Kind == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "A caller ID and binding kind are required.")
+			return
+		}
+		if s.backend.AddRemoteBinding == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Binding management is unavailable.")
+			return
+		}
+		snap, token, err := s.backend.AddRemoteBinding(req)
+		if err != nil {
+			writeJSONError(w, http.StatusUnprocessableEntity, "binding_failed", err.Error())
+			return
+		}
+		out := map[string]any{"ok": true, "access": snap}
+		if token != "" {
+			w.Header().Set("Cache-Control", "no-store")
+			out["token"] = token
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
+
+	s.mux.HandleFunc("POST /ui/api/access/web/add", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Site       string   `json:"site"`
+			Workflows  []string `json:"workflows"`
+			TTLSeconds int64    `json:"ttl_seconds"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || strings.TrimSpace(req.Site) == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "site is required.")
+			return
+		}
+		if s.backend.AddWebSite == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Web site grant management is unavailable.")
+			return
+		}
+		snap, err := s.backend.AddWebSite(req.Site, req.Workflows, req.TTLSeconds)
+		if err != nil {
+			writeJSONError(w, http.StatusUnprocessableEntity, "add_site_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "access": snap})
+	})
+
+	s.mux.HandleFunc("POST /ui/api/access/remove", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || req.Kind == "" || req.ID == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "kind and id are required.")
+			return
+		}
+		var (
+			snap runtimehost.AccessSnapshot
+			err  error
+		)
+		switch req.Kind {
+		case "web":
+			if s.backend.RemoveWebSite == nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Web removal unavailable.")
+				return
+			}
+			snap, err = s.backend.RemoveWebSite(req.ID)
+		case "client":
+			if s.backend.RemoveClient == nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Client removal unavailable.")
+				return
+			}
+			snap, err = s.backend.RemoveClient(req.ID)
+		case "remote", "binding":
+			if s.backend.RemoveRemoteAccess == nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Remote access removal is unavailable.")
+				return
+			}
+			snap, err = s.backend.RemoveRemoteAccess(req.Kind, req.ID)
+		default:
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "Unknown caller or binding kind.")
+			return
+		}
+		if err != nil {
+			writeJSONError(w, http.StatusUnprocessableEntity, "remove_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "access": snap})
+	})
+
+	s.mux.HandleFunc("POST /ui/api/access/disconnect_all", func(w http.ResponseWriter, _ *http.Request) {
+		if s.backend.DisconnectAllExternal == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Disconnect all is unavailable.")
+			return
+		}
+		snap, err := s.backend.DisconnectAllExternal()
+		if err != nil {
+			writeJSONError(w, http.StatusUnprocessableEntity, "disconnect_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "access": snap})
 	})
 
 	s.mux.HandleFunc("POST /ui/api/desktop/stop", func(w http.ResponseWriter, _ *http.Request) {
@@ -421,6 +742,8 @@ func (s *Studio) registerRoutes() {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
+
+	// --- Session Management (Rename, Kick, Clean Finished, Open Local Dir/Artifact) ---
 
 	s.mux.HandleFunc("POST /ui/api/sessions/kick", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -435,6 +758,56 @@ func (s *Studio) registerRoutes() {
 			disconnected = s.backend.KickSession(req.SessionID)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "disconnected": disconnected})
+	})
+
+	s.mux.HandleFunc("POST /ui/api/sessions/rename", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			SessionID string `json:"session_id"`
+			Title     string `json:"title"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || strings.TrimSpace(req.SessionID) == "" || strings.TrimSpace(req.Title) == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "session_id and title are required.")
+			return
+		}
+		sess, err := s.backend.Audit.RenameSession(req.SessionID, req.Title)
+		if err != nil {
+			writeJSONError(w, http.StatusUnprocessableEntity, "rename_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": sess})
+	})
+
+	s.mux.HandleFunc("POST /ui/api/sessions/clean_done", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			AgentID string `json:"agent_id"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || strings.TrimSpace(req.AgentID) == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "agent_id is required.")
+			return
+		}
+		res, err := s.backend.Audit.CleanAgentFinished(req.AgentID)
+		if err != nil {
+			writeJSONError(w, http.StatusUnprocessableEntity, "clean_failed", err.Error())
+			return
+		}
+		stats, _ := s.backend.Audit.Stats()
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": res, "stats": stats})
+	})
+
+	s.mux.HandleFunc("POST /ui/api/sessions/open", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Path   string `json:"path"`
+			Reveal bool   `json:"reveal"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || strings.TrimSpace(req.Path) == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "path is required.")
+			return
+		}
+		if err := openLocalPath(req.Path, req.Reveal); err != nil {
+			writeJSONError(w, http.StatusUnprocessableEntity, "open_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": req.Path})
 	})
 
 	s.mux.HandleFunc("POST /ui/api/browser/connect", func(w http.ResponseWriter, r *http.Request) {
@@ -567,7 +940,11 @@ func parseInt64Query(r *http.Request, name string) int64 {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, target any) error {
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 256<<10))
+	return decodeJSONLimit(w, r, target, 256<<10)
+}
+
+func decodeJSONLimit(w http.ResponseWriter, r *http.Request, target any, limit int64) error {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		return err
 	}

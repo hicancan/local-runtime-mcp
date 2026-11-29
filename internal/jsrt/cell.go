@@ -69,6 +69,7 @@ type WaitOptions struct {
 	Terminate      bool
 	SessionID      string
 	EnforceSession bool
+	CallerID       string
 }
 
 // CellResult is the structured outcome of a run or wait call.

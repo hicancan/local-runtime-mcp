@@ -82,12 +82,16 @@ func openBrowserURL(target string) error {
 
 func auditCmd(ctx context.Context, args []string, stdout, stderr io.Writer, configPath string) error {
 	if len(args) < 1 {
-		return errors.New("audit requires list, events, show, search, tail, export, or delete")
+		return errors.New("audit requires list, events, show, search, tail, wait, export, or delete")
 	}
 	switch args[0] {
 	case "list", "sessions":
 		flags := flagSet("lrmcp audit list", stderr)
 		limit := flags.Int("limit", 40, "maximum sessions to return")
+		agentID := flags.String("agent", "", "filter by agent ID")
+		assignee := flags.String("assignee", "", "filter by task assignee")
+		parentID := flags.String("parent", "", "filter by parent session ID")
+		status := flags.String("status", "", "filter by status")
 		localFlags := addLocalFlags(flags)
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
@@ -101,11 +105,24 @@ func auditCmd(ctx context.Context, args []string, stdout, stderr io.Writer, conf
 		if err != nil {
 			return err
 		}
+		q := url.Values{}
+		q.Set("limit", fmt.Sprintf("%d", *limit))
+		if *agentID != "" {
+			q.Set("agent_id", *agentID)
+		}
+		if *assignee != "" {
+			q.Set("assignee", *assignee)
+		}
+		if *parentID != "" {
+			q.Set("parent_id", *parentID)
+		}
+		if *status != "" {
+			q.Set("status", *status)
+		}
 		var resp struct {
 			Sessions []audit.Session `json:"sessions"`
 		}
-		path := fmt.Sprintf("/admin/audit/sessions?limit=%d", *limit)
-		if err := transport.AdminRequest(ctx, cfg.Local.Listen, cfg.Local.Token, http.MethodGet, path, nil, &resp); err != nil {
+		if err := transport.AdminRequest(ctx, cfg.Local.Listen, cfg.Local.Token, http.MethodGet, "/admin/audit/sessions?"+q.Encode(), nil, &resp); err != nil {
 			return err
 		}
 		return writeJSON(stdout, resp)
@@ -262,6 +279,68 @@ func auditCmd(ctx context.Context, args []string, stdout, stderr io.Writer, conf
 		}
 		return nil
 
+	case "wait":
+		flags := flagSet("lrmcp audit wait", stderr)
+		sessionID := flags.String("session", "", "wait for this exact session/task ID")
+		agentID := flags.String("agent", "", "wait for any session belonging to this agent ID")
+		assignee := flags.String("assignee", "", "wait for any task assigned to this agent ID")
+		parentID := flags.String("parent", "", "wait for any child task under this parent session ID")
+		until := flags.String("until", "waiting,done,error,closed", "comma-separated target statuses")
+		afterEventID := flags.Int64("after-event-id", 0, "only match transitions after this event ID")
+		onErrorInc := flags.Bool("on-error-increase", false, "also wake when error_count increases")
+		timeout := flags.Duration("timeout", 0, "optional wait timeout (0 = wait indefinitely until matched)")
+		localFlags := addLocalFlags(flags)
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+		}
+		if *sessionID == "" && *agentID == "" && *assignee == "" && *parentID == "" {
+			return errors.New("audit wait requires --session, --agent, --assignee, or --parent")
+		}
+		var overrides config.Overrides
+		localFlags.apply(&overrides)
+		cfg, err := config.Resolve(configPath, overrides)
+		if err != nil {
+			return err
+		}
+		q := url.Values{}
+		if *sessionID != "" {
+			q.Set("session_id", *sessionID)
+		}
+		if *agentID != "" {
+			q.Set("agent_id", *agentID)
+		}
+		if *assignee != "" {
+			q.Set("assignee", *assignee)
+		}
+		if *parentID != "" {
+			q.Set("parent_id", *parentID)
+		}
+		if strings.TrimSpace(*until) != "" {
+			q.Set("until", strings.TrimSpace(*until))
+		}
+		if *afterEventID > 0 {
+			q.Set("after_event_id", strconv.FormatInt(*afterEventID, 10))
+		}
+		if *onErrorInc {
+			q.Set("on_error_increase", "1")
+		}
+		if *timeout > 0 {
+			q.Set("timeout_ms", strconv.FormatInt(timeout.Milliseconds(), 10))
+		}
+		resp, err := transport.AdminStream(ctx, cfg.Local.Listen, cfg.Local.Token, "/admin/audit/wait?"+q.Encode())
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		var out audit.WaitSessionResult
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			return fmt.Errorf("decode wait response: %w", err)
+		}
+		return writeJSON(stdout, out)
+
 	case "export":
 		flags := flagSet("lrmcp audit export", stderr)
 		sessionID := flags.String("session", "", "export only one session ID")
@@ -362,85 +441,82 @@ func auditCmd(ctx context.Context, args []string, stdout, stderr io.Writer, conf
 		return writeJSON(stdout, map[string]any{"live": false, "deleted": deleted, "stats": stats})
 
 	default:
-		return errors.New("audit requires list, events, show, search, tail, export, or delete")
+		return errors.New("audit requires list, events, show, search, tail, wait, export, or delete")
 	}
 }
 
 func setupRemoteToken(args []string, stdout, stderr io.Writer, configPath string) error {
 	flags := flagSet("lrmcp setup remote-token", stderr)
-	id := flags.String("id", "", "named remote agent/client ID (lowercase letters, digits, - or _)")
-	readOnly := flags.Bool("read-only", false, "restrict this token to read-only tools")
+	id := flags.String("id", "", "named remote client ID")
+	readOnly := flags.Bool("read-only", false, "initial caller restricted to read-only tools")
+	full := flags.Bool("full", false, "initial caller can use the full remote surface")
+	rotate := flags.Bool("rotate", false, "replace an existing bearer credential")
 	var tools stringList
-	flags.Var(&tools, "tool", "optional tool allowlist entry (repeatable)")
-	show := flags.Bool("show", false, "show existing token credentials without changing configuration")
+	flags.Var(&tools, "tool", "initial tool allowlist entry (repeatable)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
-	if !config.ValidClientID(*id) {
-		return errors.New("setup remote-token requires a valid lowercase --id, such as astra-1")
+	if !config.ValidClientID(*id) || *id == config.PublicBearer {
+		return errors.New("setup remote-token requires an available lowercase --id")
+	}
+	if *full && (*readOnly || len(tools) != 0) {
+		return errors.New("incompatible remote-token options")
 	}
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return err
 	}
-	index := -1
-	for i, rt := range cfg.Grants.Remote.Tokens {
-		if rt.ID == *id {
-			index = i
-			break
-		}
+	remote := &cfg.Grants.Remote
+	idx := slices.IndexFunc(remote.Bindings, func(b config.RemoteBinding) bool { return b.ID == config.RemoteBearer+":"+*id })
+	if idx >= 0 && !*rotate {
+		return errors.New("binding already exists; use --rotate to replace its credential")
 	}
-	if !*show {
-		if index < 0 {
-			tok, err := secret()
-			if err != nil {
-				return err
-			}
-			cfg.Grants.Remote.Tokens = append(cfg.Grants.Remote.Tokens, config.RemoteToken{ID: *id, Token: tok})
-			index = len(cfg.Grants.Remote.Tokens) - 1
-		}
-		rt := &cfg.Grants.Remote.Tokens[index]
-		if rt.Token == "" {
-			tok, err := secret()
-			if err != nil {
-				return err
-			}
-			rt.Token = tok
-		}
-		rt.ReadOnly = *readOnly
-		if len(tools) > 0 {
-			sorted := append([]string(nil), tools...)
-			slices.Sort(sorted)
-			rt.Tools = slices.Compact(sorted)
-		}
-		if _, err := config.Save(configPath, cfg); err != nil {
-			return err
-		}
+	if idx < 0 && *rotate {
+		return errors.New("remote token does not exist; remove --rotate to create it")
 	}
-	if index < 0 {
-		return errors.New("remote token is not configured; run lrmcp setup remote-token --id NAME first")
+	if *rotate && (*readOnly || *full || len(tools) != 0) {
+		return errors.New("rotation preserves the caller's policy; change it through Studio or grant remote")
 	}
-	rt := cfg.Grants.Remote.Tokens[index]
+	if value := os.Getenv(config.RemoteTokenEnvVar(*id)); value != "" {
+		return errors.New("replace the configured environment credential at its source")
+	}
+	token, err := secret()
+	if err != nil {
+		return err
+	}
+	if idx < 0 {
+		policy := config.RemoteGrant{Mode: "workflows", ReadOnly: *readOnly, Tools: slices.Clone(tools)}
+		if *full {
+			policy.Mode = "full"
+		} else if *readOnly {
+			policy.Mode = "read_only"
+		}
+		slices.Sort(policy.Tools)
+		policy.Tools = slices.Compact(policy.Tools)
+		remote.RegisterRemoteBinding(*id, *id, policy, config.RemoteBinding{Kind: config.RemoteBearer, Channel: cfg.RemoteChannel(), Subject: *id})
+		idx = len(remote.Bindings) - 1
+	}
+	b := &remote.Bindings[idx]
+	b.CredentialDigest = config.RemoteTokenDigest(token)
+	if _, err := config.Save(configPath, cfg); err != nil {
+		return err
+	}
+	binding := remote.Bindings[idx]
+	callerIdx := slices.IndexFunc(remote.Callers, func(c config.RemoteCaller) bool { return c.ID == binding.CallerID })
+	if callerIdx < 0 {
+		return errors.New("named bearer has no configured caller")
+	}
+	caller := remote.Callers[callerIdx]
 	endpoint := "http://" + cfg.HTTP.Listen + "/mcp"
 	if cfg.HTTP.PublicHost != "" {
 		endpoint = "https://" + cfg.HTTP.PublicHost + "/mcp"
 	}
-	return writeJSON(stdout, struct {
-		ID       string   `json:"id"`
-		Token    string   `json:"token"`
-		Endpoint string   `json:"endpoint"`
-		ReadOnly bool     `json:"read_only,omitempty"`
-		Tools    []string `json:"tools,omitempty"`
-		NextStep string   `json:"next_step"`
-	}{
-		ID:       rt.ID,
-		Token:    rt.Token,
-		Endpoint: endpoint,
-		ReadOnly: rt.ReadOnly,
-		Tools:    rt.Tools,
-		NextStep: "Send `Authorization: Bearer <token>` (and optional `X-LRMCP-Agent: <sub-agent>`) to " + endpoint + ". Reattach the http/cloudflare wire if already running.",
+	return writeJSON(stdout, map[string]any{
+		"id": *id, "caller_id": binding.CallerID, "token": token, "endpoint": endpoint,
+		"mode": caller.EffectiveMode(), "read_only": caller.ReadOnly || caller.Mode == "read_only", "tools": caller.Tools,
+		"next_step": "Send Authorization: Bearer <token> to the endpoint. Use Studio for live issuance, or restart a running daemon after CLI setup.",
 	})
 }

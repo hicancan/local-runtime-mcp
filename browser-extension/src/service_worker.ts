@@ -61,7 +61,7 @@ async function paintTab(tab: chrome.tabs.Tab) {
   await paintIcon(tab.id, iconsConnected, uses, provides).catch(() => {});
 }
 async function refreshIcons() {
-  if (browserConnected) { try { grantView = await grants('get', ''); } catch { grantView = null; } } else grantView = null;
+  if (browserConnected) { try { grantView = await grants(''); } catch { grantView = null; } } else grantView = null;
   iconsConnected = browserConnected && grantView !== null;
   try {
     await paintIcon(undefined, iconsConnected, false, false);

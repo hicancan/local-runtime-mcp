@@ -15,6 +15,7 @@ type ToolPolicy func(name string, readOnly, destructive bool) bool
 type CallMeta struct {
 	Wire       string
 	AgentID    string
+	CallerID   string // verified external access identity; never supplied by request headers
 	SessionID  string
 	ClientName string
 	ReadOnly   bool
