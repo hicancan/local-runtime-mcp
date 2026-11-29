@@ -102,6 +102,7 @@
       oauth: 'OAuth',
       openaiBinding: 'OpenAI 入口',
       channel: '接入通道',
+      targetPage: '目标页面完整网址',
       save: '保存',
       cancel: '取消',
       copyToken: '复制令牌',
@@ -235,6 +236,7 @@
       oauth: 'OAuth',
       openaiBinding: 'OpenAI Ingress',
       channel: 'Channel',
+      targetPage: 'Exact Target Page URL',
       save: 'Save',
       cancel: 'Cancel',
       copyToken: 'Copy Token',
@@ -1225,7 +1227,10 @@
 
     let flowPicker = null;
     if (curMode === 'workflows') {
-      const chips = availWorkflows.map((wf) => {
+      const candidates = entry.kind === 'client'
+        ? availWorkflows.filter(wf => wf.scopes?.includes('tab') && wf.annotations?.readOnlyHint && !wf.annotations?.destructiveHint)
+        : availWorkflows;
+      const chips = candidates.map((wf) => {
         const isChecked = checkedSet.has(wf.name);
         return el('button', {
           type: 'button',
@@ -1235,8 +1240,14 @@
             const next = new Set(checkedSet);
             if (isChecked) next.delete(wf.name); else next.add(wf.name);
             const payload = { kind: entry.kind, id: entry.id, set_workflows: true, workflows: [...next] };
-            if (entry.kind !== 'client') payload.mode = 'workflows';
-            void toggleAccess(payload);
+            if (entry.kind === 'client' && !isChecked) {
+              accessForm(wf.title || wf.name, [
+                dialogField(t('targetPage'), dialogInput('target', { type: 'url', required: true, placeholder: wf.origins?.[0] || 'https://' })),
+              ], data => changeAccess('set', { ...payload, targets: { [wf.name]: data.get('target').trim() } }, true));
+            } else {
+              if (entry.kind !== 'client') payload.mode = 'workflows';
+              void toggleAccess(payload);
+            }
           },
         }, isChecked ? '✓ ' + wf.name : wf.name);
       });

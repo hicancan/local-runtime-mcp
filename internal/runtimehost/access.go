@@ -49,15 +49,16 @@ type AccessSnapshot struct {
 }
 
 type AccessUpdate struct {
-	Kind       string   `json:"kind"`
-	ID         string   `json:"id"`
-	CallerID   string   `json:"caller_id,omitempty"`
-	Label      *string  `json:"label,omitempty"`
-	Enabled    *bool    `json:"enabled,omitempty"`
-	Mode       string   `json:"mode,omitempty"`
-	Workflows  []string `json:"workflows,omitempty"`
-	SetFlows   bool     `json:"set_workflows,omitempty"`
-	TTLSeconds *int64   `json:"ttl_seconds,omitempty"`
+	Kind       string            `json:"kind"`
+	ID         string            `json:"id"`
+	CallerID   string            `json:"caller_id,omitempty"`
+	Label      *string           `json:"label,omitempty"`
+	Enabled    *bool             `json:"enabled,omitempty"`
+	Mode       string            `json:"mode,omitempty"`
+	Workflows  []string          `json:"workflows,omitempty"`
+	Targets    map[string]string `json:"targets,omitempty"`
+	SetFlows   bool              `json:"set_workflows,omitempty"`
+	TTLSeconds *int64            `json:"ttl_seconds,omitempty"`
 }
 
 // normalizeSiteInput accepts "studev.cn", "https://studev.cn", or "http://127.0.0.1:4321"
@@ -480,16 +481,20 @@ func (s *grantStore) updateClient(upd AccessUpdate) error {
 		caps := map[string]string{}
 		for _, name := range upd.Workflows {
 			d, ok := defs[name]
-			if !ok {
-				continue
+			if !ok || !localClientWorkflow(d) {
+				s.mu.Unlock()
+				return fmt.Errorf("local apps require a read-only tab workflow: %q", name)
 			}
-			if prev, had := c.Capabilities[name]; had && (!d.IsTabScoped() || allowsTarget(d, prev)) {
-				caps[name] = prev
-			} else if d.IsTabScoped() && len(d.Origins) > 0 {
-				caps[name] = d.Origins[0] + "/"
-			} else if !d.IsTabScoped() && !d.IsLocalOnly() {
-				caps[name] = ""
+			target, supplied := upd.Targets[name]
+			if !supplied {
+				target = c.Capabilities[name]
 			}
+			target = strings.TrimSpace(target)
+			if !validTargetURL(target) || !allowsTarget(d, target) {
+				s.mu.Unlock()
+				return fmt.Errorf("local app workflow %q requires an exact target URL on one of its declared origins", name)
+			}
+			caps[name] = target
 		}
 		c.Capabilities = caps
 	}

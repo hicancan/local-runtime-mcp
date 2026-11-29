@@ -249,7 +249,10 @@ func TestUnifiedExternalAccessModel(t *testing.T) {
 	if _, err := host.SetAccess(AccessUpdate{Kind: "tunnel", ID: "cloudflare", Mode: "full"}); err == nil {
 		t.Fatal("transport accepted a caller policy")
 	}
-	if _, err := host.SetAccess(AccessUpdate{Kind: "client", ID: "studev-win", SetFlows: true, Workflows: []string{"demo.read"}}); err != nil {
+	if _, err := host.SetAccess(AccessUpdate{Kind: "client", ID: "studev-win", SetFlows: true, Workflows: []string{"demo.export"}}); err == nil {
+		t.Fatal("a broad workflow entered an exact-page local app grant")
+	}
+	if _, err := host.SetAccess(AccessUpdate{Kind: "client", ID: "studev-win", SetFlows: true, Workflows: []string{"demo.read"}, Targets: map[string]string{"demo.read": "https://example.test/course"}}); err != nil {
 		t.Fatal(err)
 	}
 	if clients := host.grants.liveClients(); len(clients) != 1 || clients[0].Capabilities["demo.read"] == "" {
