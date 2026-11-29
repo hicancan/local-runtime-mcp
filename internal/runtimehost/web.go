@@ -16,23 +16,17 @@ import (
 )
 
 func validateCapabilities(cfg *config.Config, registry *capability.Registry) error {
-	definitions := map[string]capability.Definition{}
-	for _, d := range registry.List() {
-		definitions[d.Name] = d
-	}
 	for _, g := range cfg.Grants.Web {
 		for name, target := range g.Capabilities {
-			d, ok := definitions[name]
-			if !ok || !allowsTarget(d, target) {
-				return errors.New("web grant capability is missing or does not allow its target origin")
+			if d, ok := registry.Get(name); ok && !d.Disabled && !allowsTarget(d, target) {
+				return errors.New("web grant workflow does not allow its target origin")
 			}
 		}
 	}
 	for _, c := range cfg.Grants.Clients {
 		for name, target := range c.Capabilities {
-			d, ok := definitions[name]
-			if !ok || !allowsTarget(d, target) {
-				return errors.New("local client grant capability is missing or does not allow its target origin")
+			if d, ok := registry.Get(name); ok && !d.Disabled && (!localClientWorkflow(d) || !allowsTarget(d, target)) {
+				return errors.New("local client grant requires a read-only tab workflow on an allowed target origin")
 			}
 		}
 	}

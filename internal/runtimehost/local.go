@@ -194,7 +194,7 @@ func localCapabilitiesHandlerDynamic(clientsFn func() []config.ClientGrant, regi
 		}
 		definitions := make([]capability.Definition, 0)
 		for _, definition := range registry.List() {
-			if _, granted := client.Capabilities[definition.Name]; granted && definition.Annotations.ReadOnlyHint && !definition.Annotations.DestructiveHint {
+			if target, granted := client.Capabilities[definition.Name]; granted && localClientWorkflow(definition) && allowsTarget(definition, target) {
 				definitions = append(definitions, definition)
 			}
 		}
@@ -217,7 +217,8 @@ func localCapabilitiesHandlerDynamic(clientsFn func() []config.ClientGrant, regi
 			return
 		}
 		target, granted := client.Capabilities[request.Name]
-		if !granted || !isReadOnlyBrowserCapability(registry, request.Name) {
+		definition, exists := registry.Get(request.Name)
+		if !granted || !exists || !localClientWorkflow(definition) || !allowsTarget(definition, target) {
 			writeLocalCapabilityError(w, http.StatusForbidden, "capability_not_granted", "This read-only capability is not granted.")
 			return
 		}
@@ -275,13 +276,8 @@ func localCapabilitiesHandlerDynamic(clientsFn func() []config.ClientGrant, regi
 	return mux
 }
 
-func isReadOnlyBrowserCapability(registry *capability.Registry, name string) bool {
-	for _, d := range registry.List() {
-		if d.Name == name {
-			return d.Annotations.ReadOnlyHint && !d.Annotations.DestructiveHint
-		}
-	}
-	return false
+func localClientWorkflow(d capability.Definition) bool {
+	return !d.Disabled && d.IsTabScoped() && !d.IsLocalOnly() && d.Annotations.ReadOnlyHint && !d.Annotations.DestructiveHint
 }
 
 func writeLocalCapabilityError(w http.ResponseWriter, status int, code, message string) {
