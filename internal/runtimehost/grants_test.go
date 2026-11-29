@@ -347,6 +347,39 @@ func TestCallerPoliciesAndBearerIssuanceOverHTTP(t *testing.T) {
 	if got := run(other, `return typeof marker;`); !strings.Contains(got, `"value":"undefined"`) {
 		t.Fatalf("another authenticated caller shared VM state: %s", got)
 	}
+	tasks := func(session *mcp.ClientSession, arguments map[string]any, wantError bool) map[string]any {
+		t.Helper()
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "session", Arguments: arguments})
+		if err != nil || res.IsError != wantError {
+			t.Fatalf("session %v failed: %+v (%v)", arguments, res, err)
+		}
+		if wantError {
+			return nil
+		}
+		decoded := map[string]any{}
+		if err := decodeToolJSON(res, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		return decoded
+	}
+	firstTask := tasks(owner, map[string]any{"action": "get", "session_id": "http:shared-label"}, false)
+	secondTask := tasks(other, map[string]any{"action": "get", "session_id": "http:shared-label"}, false)
+	firstID, secondID := firstTask["session_id"], secondTask["session_id"]
+	if firstID == secondID || firstID == nil || secondID == nil {
+		t.Fatalf("authenticated callers shared an audit timeline: %v, %v", firstID, secondID)
+	}
+	tasks(other, map[string]any{"action": "done", "session_id": firstID}, true)
+	tasks(owner, map[string]any{"action": "update", "session_id": firstID, "agent_id": "unverified-owner"}, false)
+	original, err := host.Audit().GetSession(firstID.(string))
+	if err != nil || original.AgentID != "shared-label" || original.Status != "working" {
+		t.Fatalf("verified session assignment drifted: %+v (%v)", original, err)
+	}
+	delegated := tasks(owner, map[string]any{"action": "start", "title": "Delegate fixture", "assignee": "other"}, false)
+	delegatedID := delegated["session_id"]
+	tasks(other, map[string]any{"action": "done", "session_id": delegatedID}, false)
+	if got := tasks(owner, map[string]any{"action": "get", "session_id": delegatedID}, false); got["status"] != "done" {
+		t.Fatalf("cross-caller delegation no longer joined its timeline: %+v", got)
+	}
 	if _, err := host.SetAccess(AccessUpdate{Kind: "remote", ID: "owner", Mode: "read_only"}); err != nil {
 		t.Fatal(err)
 	}

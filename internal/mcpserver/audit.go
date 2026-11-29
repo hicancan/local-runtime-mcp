@@ -30,10 +30,10 @@ type sessionInput struct {
 	Message   string   `json:"message,omitempty" jsonschema:"concise human-readable milestone, question (when status='waiting'), or completion summary"`
 	Status    string   `json:"status,omitempty" jsonschema:"optional status hint: queued, working, waiting, done, or error"`
 	SessionID string   `json:"session_id,omitempty" jsonschema:"optional explicit task session identifier"`
-	AgentID   string   `json:"agent_id,omitempty" jsonschema:"optional logical agent identifier (or filter on action='list')"`
+	AgentID   string   `json:"agent_id,omitempty" jsonschema:"local agent hint or list filter; authenticated remote calls take their display agent from the connection"`
 	CWD       string   `json:"cwd,omitempty" jsonschema:"optional local working directory for this session (shown in Studio with one-click open)"`
 	ParentID  string   `json:"parent_id,omitempty" jsonschema:"optional parent session ID linking delegated subtasks into a task tree"`
-	Assignee  string   `json:"assignee,omitempty" jsonschema:"optional target agent ID when delegating a task on start (or filter on list); delegating does not hijack caller's active task"`
+	Assignee  string   `json:"assignee,omitempty" jsonschema:"optional target caller ID when delegating (or list filter); for remote grants use the caller ID, not a shared audit label"`
 	Prompt    string   `json:"prompt,omitempty" jsonschema:"optional task instructions stored in the shared audit channel so assignee reads full context via session(action='get')"`
 	Artifacts []string `json:"artifacts,omitempty" jsonschema:"optional file paths or URLs attached to the task or completion receipt"`
 	Limit     int      `json:"limit,omitempty" jsonschema:"optional max sessions returned by list (default 40) or recent events returned by get (default 25)"`
@@ -167,7 +167,19 @@ func sessionToolSpec(m *Managed, store *audit.Store, defaultWire string) toolSpe
 					if explicit := audit.SanitizeID(in.SessionID); explicit != "" {
 						targetSID = explicit
 					}
-					sess, err := store.GetSession(targetSID)
+					// Peer reads remain part of the explicit shared task channel. A
+					// caller-local short label resolves to its own task first.
+					var sess audit.Session
+					var err error
+					meta := audit.CallMetaFromContext(ctx)
+					if explicit := audit.SanitizeID(in.SessionID); explicit != "" && meta.CallerID != "" {
+						if own, e := remoteTaskID(meta.CallerID, wire, explicit, nil); e == nil {
+							sess, err = store.GetSession(own)
+						}
+					}
+					if sess.ID == "" {
+						sess, err = store.GetSession(targetSID)
+					}
 					if err != nil && !strings.Contains(targetSID, ":") {
 						if alt, altErr := store.GetSession(wire + ":" + targetSID); altErr == nil {
 							sess, err = alt, nil
@@ -193,10 +205,33 @@ func sessionToolSpec(m *Managed, store *audit.Store, defaultWire string) toolSpe
 				callerSID := sid
 				assignee := audit.SanitizeID(in.Assignee)
 				parentID := strings.TrimSpace(in.ParentID)
-				isDelegation := action == "start" && assignee != "" && assignee != aid
-
+				meta := audit.CallMetaFromContext(ctx)
+				assigneeSelf := aid
+				if meta.CallerID != "" {
+					assigneeSelf = meta.CallerID
+				}
+				isDelegation := action == "start" && assignee != "" && assignee != assigneeSelf
 				explicitSID := audit.SanitizeID(in.SessionID)
-				if explicitSID != "" {
+				if meta.CallerID != "" {
+					if explicitSID != "" || action == "start" {
+						label := explicitSID
+						if label == "" {
+							label = "task-" + shortTaskID()
+						}
+						var delegated *audit.Store
+						if action == "update" || action == "done" {
+							delegated = store
+						}
+						var err error
+						sid, err = remoteTaskID(meta.CallerID, wire, label, delegated)
+						if err != nil {
+							return nil, sessionOutput{}, err
+						}
+						if isDelegation && parentID == "" {
+							parentID = callerSID
+						}
+					}
+				} else if explicitSID != "" {
 					if strings.Contains(explicitSID, ":") {
 						sid = explicitSID
 					} else if action == "update" || action == "done" {
@@ -322,7 +357,12 @@ func resolveCaller(ctx context.Context, m *Managed, session *mcp.ServerSession, 
 		clientName = meta.ClientName
 	}
 
-	if explicit := audit.SanitizeID(explicitAgent); explicit != "" {
+	if meta.CallerID != "" {
+		agentID = meta.AgentID
+		if agentID == "" {
+			agentID = meta.CallerID
+		}
+	} else if explicit := audit.SanitizeID(explicitAgent); explicit != "" {
 		agentID = explicit
 	} else if meta.AgentID != "" {
 		agentID = meta.AgentID
@@ -348,6 +388,19 @@ func resolveCaller(ctx context.Context, m *Managed, session *mcp.ServerSession, 
 				return activeTask, agentID, clientName, wire, baseKey
 			}
 		}
+	}
+
+	if meta.CallerID != "" {
+		label := strings.TrimPrefix(meta.SessionID, wire+":")
+		if label == "" {
+			label = agentID
+		}
+		// Never trust a header to join someone else's task, even a delegated one.
+		sessionID, err := remoteTaskID(meta.CallerID, wire, label, nil)
+		if err != nil {
+			sessionID, _ = remoteTaskID(meta.CallerID, wire, "agent-"+agentID, nil)
+		}
+		return sessionID, agentID, clientName, wire, ""
 	}
 
 	switch {
@@ -447,10 +500,10 @@ func (m *Managed) installMiddleware(store *audit.Store, defaultWire string) {
 				if json.Unmarshal(rawParams.Arguments, &peek) == nil {
 					doneTitle = strings.TrimSpace(peek.DoneTitle)
 					if explicit := audit.SanitizeID(peek.SessionID); explicit != "" {
-						if strings.Contains(explicit, ":") {
-							sid = explicit
-						} else {
-							sid = wire + ":" + explicit
+						var err error
+						sid, err = runTaskID(meta.CallerID, wire, explicit, store)
+						if err != nil {
+							return capabilityFailure(err), nil
 						}
 					}
 				}
