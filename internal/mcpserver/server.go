@@ -313,10 +313,10 @@ func runToolSpec(m *Managed, defaultWire string) toolSpec {
 				}
 				sid, _, _, wire, _ := resolveCaller(ctx, m, req.Session, defaultWire, "")
 				if explicit := audit.SanitizeID(in.SessionID); explicit != "" {
-					if strings.Contains(explicit, ":") {
-						sid = explicit
-					} else {
-						sid = wire + ":" + explicit
+					var err error
+					sid, err = runTaskID(audit.CallMetaFromContext(ctx).CallerID, wire, explicit, m.audit)
+					if err != nil {
+						return nil, nil, err
 					}
 				}
 				res, err := m.runtime.Run(ctx, jsrt.RunOptions{
@@ -401,6 +401,16 @@ func waitToolSpec(m *Managed, defaultWire string) toolSpec {
 				}
 				if yieldMS > 60_000 {
 					yieldMS = 60_000
+				}
+				if caller := audit.CallMetaFromContext(ctx).CallerID; caller != "" && sessionID != "" {
+					// Returned IDs and peer-task references stay exact. A short label
+					// waits for the caller's task even before its first event.
+					if _, e := m.audit.GetSession(sessionID); e != nil && !strings.HasPrefix(sessionID, "remote:") {
+						wire := audit.CallMetaFromContext(ctx).Wire
+						if own, e := remoteTaskID(caller, wire, sessionID, nil); e == nil {
+							sessionID = own
+						}
+					}
 				}
 				res, err := m.audit.WaitSession(ctx, audit.WaitSessionRequest{
 					SessionID:       sessionID,
