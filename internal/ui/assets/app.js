@@ -288,6 +288,7 @@
     view: '', // 'agent' | 'session' | 'workflows' | 'access' | 'connections' | 'search'
     agentId: null,
     sessionId: null,
+    sessionWires: new Set(),
     searchQuery: '',
     status: null,
     sessions: [],
@@ -412,10 +413,14 @@
     try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return raw; }
   }
 
-  function wireBucket(wire) {
-    if (wire === 'cloudflare' || wire === 'openai' || wire === 'http') return 'cloud';
+  function wireCategory(wire) {
+    if (Object.hasOwn(CHANNEL_NAMES, wire)) return 'remote';
     if (wire === 'local' || wire === 'local-client') return 'local';
-    return 'web';
+    return wire;
+  }
+
+  function connectionBadge(wire) {
+    return el('span', { class: `pill ${wireCategory(wire) === 'remote' ? 'cloud' : ''}` }, channelName(wire));
   }
 
   function sessionDisplayTitle(s) {
@@ -452,14 +457,11 @@
       const key = s.agent_id || s.wire || 'unknown';
       let folder = folderMap.get(key);
       if (!folder) {
-        folder = { key, agentId: key, wire: s.wire, latest: s.last_seen_at || 0, sessions: [] };
+        folder = { key, agentId: key, latest: 0, sessions: [] };
         folderMap.set(key, folder);
       }
       folder.sessions.push(s);
-      if ((s.last_seen_at || 0) > folder.latest) {
-        folder.latest = s.last_seen_at || 0;
-        folder.wire = s.wire;
-      }
+      folder.latest = Math.max(folder.latest, s.last_seen_at || 0);
     }
     const folders = [...folderMap.values()];
     folders.sort((a, b) => b.latest - a.latest);
@@ -551,7 +553,8 @@
         },
       }, el('span', { class: 'agent-chev' }, '▾'));
 
-      const wireCls = wireBucket(f.wire) === 'cloud' ? 'agent-wire cloud' : 'agent-wire';
+      const categories = [...new Set(f.sessions.map(s => wireCategory(s.wire)).filter(Boolean))].sort();
+      const category = categories.length > 1 ? 'mixed' : categories[0];
       const headerNode = el('div', { class: `agent-header-row${isAgentSelected ? ' active' : ''}` },
         chevBtn,
         el('button', {
@@ -561,7 +564,7 @@
           onClick: () => selectAgent(f.agentId),
         },
           el('span', { class: 'agent-name', title: f.agentId }, f.agentId),
-          el('span', { class: wireCls }, f.wire),
+          category ? el('span', { class: category === 'remote' ? 'agent-wire cloud' : 'agent-wire', title: categories.join(' · ') }, category) : null,
           el('span', { class: 'agent-count' }, String(f.sessions.length)),
         ),
         el('button', {
@@ -659,7 +662,8 @@
           el('span', { class: 'crumb-sep' }, '/'),
           document.createTextNode(sessionDisplayTitle(s)),
         );
-        meta.append(el('span', { class: `pill ${wireBucket(s.wire) === 'cloud' ? 'cloud' : ''}` }, s.wire));
+        const wires = state.sessionWires.size ? [...state.sessionWires].sort() : [s.wire];
+        meta.append(...wires.filter(Boolean).map(connectionBadge));
         if (s.assignee) meta.append(el('span', { class: 'pill cloud' }, `→ ${s.assignee}`));
         if (s.status) meta.append(el('span', { class: `pill ${s.status === 'error' ? 'err' : (s.status === 'working' ? 'ok' : '')}` }, s.status));
         actions.append(el('button', { type: 'button', class: 'btn', onClick: () => renameSession(s) }, t('renameSession')));
@@ -720,6 +724,7 @@
         icon,
         el('span', { class: 't-summary' }, ev.summary || ev.tool_name),
         el('div', { class: 't-meta' },
+          state.view === 'session' && state.sessionWires.size > 1 && ev.wire ? connectionBadge(ev.wire) : null,
           el('span', { class: 't-tool' }, ev.tool_name),
           ev.duration_ms ? el('span', {}, formatDur(ev.duration_ms)) : null,
           el('span', {}, formatClock(ev.created_at)),
@@ -823,7 +828,7 @@
         col.append(el('article', { class: 'note-block' },
           el('div', { class: 'note-head' },
             el('span', { class: 'note-agent' }, ev.agent_id),
-            el('span', { class: 'pill' }, ev.wire),
+            state.view === 'session' ? connectionBadge(ev.wire) : el('span', { class: 'pill' }, wireCategory(ev.wire)),
             el('span', {}, formatClock(ev.created_at)),
           ),
           el('div', { class: 'note-text' }, ev.summary),
@@ -839,7 +844,7 @@
       const errCnt = blk.events.filter((e) => e.status === 'error').length;
 
       const labelParts = [t('ranOps', blk.events.length)];
-      if (isSearch) labelParts.push(`· ${blk.agentId} (${blk.wire})`);
+      if (isSearch) labelParts.push(`· ${blk.agentId} (${wireCategory(blk.wire)})`);
       if (totalMS > 0) labelParts.push(`· ${formatDur(totalMS)}`);
       if (errCnt > 0) labelParts.push(`· ${errCnt} err`);
 
@@ -1150,7 +1155,7 @@
   }
 
   const CHANNEL_NAMES = { cloudflare: 'Cloudflare Tunnel', openai: 'OpenAI Tunnel', http: 'Remote HTTP' };
-  const channelName = (channel) => CHANNEL_NAMES[channel] || channel;
+  const channelName = (channel) => Object.hasOwn(CHANNEL_NAMES, channel) ? CHANNEL_NAMES[channel] : channel;
 
   function visibleTunnels() {
     const tunnels = state.access?.tunnels || state.status?.tunnels || [];
@@ -1422,14 +1427,23 @@
   async function selectSession(sid) {
     state.view = 'session';
     state.sessionId = sid;
+    state.sessionWires.clear();
+    state.events = [];
     const s = state.sessions.find((x) => x.id === sid);
     if (s) state.agentId = s.agent_id;
     state.searchQuery = '';
     $('searchInput').value = '';
     renderSidebar();
-    const res = await apiGet(`/ui/api/events?session_id=${encodeURIComponent(sid)}&limit=400`);
-    state.events = res.events || [];
     renderContent();
+    await loadSessionEvents(sid);
+    if (state.view === 'session' && state.sessionId === sid) renderContent();
+  }
+
+  async function loadSessionEvents(sid) {
+    const res = await apiGet(`/ui/api/events?session_id=${encodeURIComponent(sid)}&limit=400`);
+    if (state.view !== 'session' || state.sessionId !== sid) return;
+    state.events = res.events || [];
+    for (const wire of res.wires || []) state.sessionWires.add(wire);
   }
 
   async function selectWorkflowsView() {
@@ -1844,6 +1858,7 @@
     if (state.view === 'session' && ev.session_id !== state.sessionId) return;
     if (state.view === 'agent' && ev.agent_id !== state.agentId) return;
     if (state.view !== 'session' && state.view !== 'agent') return;
+    if (state.view === 'session' && ev.kind === 'tool_call' && ev.wire) state.sessionWires.add(ev.wire);
     const idx = state.events.findIndex((x) => x.id === ev.id);
     if (idx >= 0) state.events[idx] = ev;
     else state.events.push(ev);
@@ -1877,8 +1892,7 @@
       const ev = await apiGet(`/ui/api/events?agent_id=${encodeURIComponent(state.agentId)}&limit=250`);
       state.events = ev.events || [];
     } else if (state.view === 'session' && state.sessionId) {
-      const ev = await apiGet(`/ui/api/events?session_id=${encodeURIComponent(state.sessionId)}&limit=400`);
-      state.events = ev.events || [];
+      await loadSessionEvents(state.sessionId);
     } else if (state.view === 'workflows') {
       if (!state.selectedWorkflow && state.workflows.length) state.selectedWorkflow = state.workflows[0].definition?.name || null;
       if (state.selectedWorkflow) {

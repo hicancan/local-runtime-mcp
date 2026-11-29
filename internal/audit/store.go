@@ -1321,6 +1321,31 @@ func (s *Store) ListEvents(f EventFilter) ([]Event, error) {
 	return out, nil
 }
 
+// SessionWires reports the routes of recorded tool calls across the whole session.
+func (s *Store) SessionWires(sessionID string) ([]string, error) {
+	wires := []string{}
+	if s == nil {
+		return wires, nil
+	}
+	rows, err := s.db.Query(`
+		SELECT DISTINCT wire FROM events
+		WHERE session_id = ? AND kind = 'tool_call' AND wire <> ''
+		ORDER BY wire
+	`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var wire string
+		if err := rows.Scan(&wire); err != nil {
+			return nil, err
+		}
+		wires = append(wires, wire)
+	}
+	return wires, rows.Err()
+}
+
 // Search executes a millisecond SQLite FTS5 trigram full-text search across all recorded events
 // (falling back cleanly to LIKE for 1-2 character queries).
 func (s *Store) Search(query string, limit int) ([]Event, error) {
