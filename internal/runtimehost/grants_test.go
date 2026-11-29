@@ -166,18 +166,6 @@ func (f *fakeTunnelCtrl) Status() []TunnelStatus {
 	}
 	return out
 }
-func (f *fakeTunnelCtrl) Up(name string, _ time.Duration) ([]TunnelStatus, error) {
-	f.active[name] = true
-	return f.Status(), nil
-}
-func (f *fakeTunnelCtrl) Down(name string) ([]TunnelStatus, error) {
-	if name == "all" {
-		clear(f.active)
-	} else {
-		delete(f.active, name)
-	}
-	return f.Status(), nil
-}
 func (f *fakeTunnelCtrl) AttachedClients() int { return 3 }
 
 func TestUnifiedExternalAccessModel(t *testing.T) {
@@ -233,14 +221,18 @@ func TestUnifiedExternalAccessModel(t *testing.T) {
 	if e := snap.Entries[0]; e.ID != "bearer-1" || e.Kind != "remote" || len(e.Bindings) != 1 {
 		t.Fatalf("migration lost the named bearer: %+v", e)
 	}
-	tunnelEnabled, disabled := true, false
+	enabled, disabled := true, false
+	if _, err := host.SetAccess(AccessUpdate{Kind: "binding", ID: "bearer:bearer-1", Enabled: &enabled}); err != nil {
+		t.Fatal(err)
+	}
+	if d := host.IngressDemand(time.Now()); d.Channels["http"] != 1 {
+		t.Fatalf("enabled binding did not request HTTP: %+v", d)
+	}
 	if _, err := host.SetAccess(AccessUpdate{Kind: "binding", ID: "bearer:bearer-1", Enabled: &disabled}); err != nil {
 		t.Fatal(err)
 	}
-	for _, enabled := range []*bool{&disabled, &tunnelEnabled} {
-		if _, err := host.SetAccess(AccessUpdate{Kind: "tunnel", ID: "cloudflare", Enabled: enabled}); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := host.SetAccess(AccessUpdate{Kind: "tunnel", ID: "cloudflare", Enabled: &enabled}); err == nil {
+		t.Fatal("transport accepted a direct state change")
 	}
 	snap = host.AccessSnapshot()
 	if binding := snap.Entries[0].Bindings[0]; binding.Enabled || binding.State != "stopped" {
@@ -259,8 +251,8 @@ func TestUnifiedExternalAccessModel(t *testing.T) {
 		t.Fatalf("local app grant changed incorrectly: %+v", clients)
 	}
 	snap, err = host.DisconnectAllExternal()
-	if err != nil || snap.ActiveExternal != 0 || !ctrl.active["cloudflare"] {
-		t.Fatalf("disable callers must preserve tunnel state: %+v (%v)", snap, err)
+	if err != nil || snap.ActiveExternal != 0 || len(host.IngressDemand(time.Now()).Channels) != 0 {
+		t.Fatalf("disabling callers must withdraw all ingress demand: %+v (%v)", snap, err)
 	}
 	if snap.Entries[0].Bindings[0].Enabled {
 		t.Fatal("disable callers revived a disabled binding")

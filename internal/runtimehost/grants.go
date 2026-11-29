@@ -37,6 +37,7 @@ type grantStore struct {
 	httpChannel        string
 	publicBearerDigest string
 	oauthClients       map[string]struct{}
+	ingressChanges     chan struct{}
 }
 
 func newGrantStore(
@@ -50,14 +51,15 @@ func newGrantStore(
 	auditStore *audit.Store,
 ) *grantStore {
 	store := &grantStore{
-		bySite:     map[string]config.WebGrant{},
-		remote:     cloneRemoteGrants(remote),
-		clients:    append([]config.ClientGrant(nil), clients...),
-		path:       path,
-		registry:   registry,
-		machine:    machine,
-		controller: controller,
-		audit:      auditStore,
+		bySite:         map[string]config.WebGrant{},
+		ingressChanges: make(chan struct{}, 1),
+		remote:         cloneRemoteGrants(remote),
+		clients:        append([]config.ClientGrant(nil), clients...),
+		path:           path,
+		registry:       registry,
+		machine:        machine,
+		controller:     controller,
+		audit:          auditStore,
 	}
 	for _, g := range grants {
 		store.bySite[g.Site] = g

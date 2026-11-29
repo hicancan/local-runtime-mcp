@@ -31,20 +31,20 @@ Most MCP setups scatter 30+ flat single-step tools across separate per-IDE Node/
 | **Concurrency & state** | 1 step per turn; intermediate data bloats LLM context | **Persistent per-session JS VM** (`Promise.allSettled`, AST top-level persistence, REPL auto-return) — filter in memory, return only answers |
 | **Browser & DevTools** | Per-client `npx`/Node subprocess; re-prompts on reconnect; extension `chrome.debugger` banner conflicts | **One shared browser-root CDP WebSocket** (`DevToolsActivePort`): approve once, share across every local & cloud client. Full DevTools + **browser-process `Tracing.start`** + Web Performance API + zoom-aware element capture + **-77.8% AX incremental diff** |
 | **Companion extension** | Heavy debugger scheduler | Web Bridge, current-site access, and native `tabGroups` through a slim extension |
-| **OS + Desktop + Cloud** | Browser-only, local stdio only | Native `proc` (pipe/PTY), SHA-256 atomic text & binary `fs`, `img`, Rust Windows WGC + UIA `desktop`, plus hot-plug **OpenAI & Cloudflare Tunnels** |
+| **OS + Desktop + Cloud** | Browser-only, local stdio only | Native `proc` (pipe/PTY), SHA-256 atomic text & binary `fs`, `img`, Rust Windows WGC + UIA `desktop`, plus **OpenAI and Cloudflare tunnels** driven by caller bindings |
 | **Governance & task bus** | No cross-client audit; polling loops; orphan tabs | Embedded **SQLite WAL + FTS5 audit & cross-agent task channel** (`session` delegation + zero-poll `wait`), local `/ui` Activity Studio, `session(done)` auto-closes temp tabs, **zero external telemetry** |
 
 ---
 
 ## Architecture
 
-One detached user-session daemon owns the OS runtime (`127.0.0.1:9317`), the native browser-level CDP connections (`Edge`/`Chrome` `DevToolsActivePort`), the loopback extension bridge (`127.0.0.1:9315`), and hot-pluggable remote wires (`127.0.0.1:9316`). Closing any IDE never drops the daemon or your browser session.
+One detached user-session daemon owns the OS runtime (`127.0.0.1:9317`), native browser-level CDP connections (`Edge`/`Chrome` `DevToolsActivePort`), the loopback extension bridge (`127.0.0.1:9315`), and remote transports. The Cloudflare HTTP origin defaults to `127.0.0.1:9316`. Closing an IDE leaves the daemon and browser sessions running.
 
 ```mermaid
 flowchart TB
-    subgraph Callers["1. Unified Clients (Same Protocol · Distinct Wires & Grants)"]
+    subgraph Callers["1. Clients and connections"]
         Local["Local Clients<br/>IDE / CLI / WSL<br/>stateless stdio proxy → :9317"]
-        Cloud["Remote callers<br/>OpenAI Tunnel or Cloudflare → :9316<br/>Authentication and caller policy"]
+        Cloud["Remote callers<br/>OpenAI Tunnel or Cloudflare via :9316<br/>Authenticated caller bindings"]
         Scoped["Scoped local clients and owner<br/>App tokens · Local /ui"]
     end
 
@@ -186,17 +186,12 @@ The first `stdio` client automatically spawns the detached daemon if not yet run
 
 ## Remote Tunnels & OAuth
 
-Plug and unplug remote wires onto the live daemon with **zero restarts** and **zero disruption** to local clients or active browser sessions:
+Configure the provider in `local-runtime-mcp.yaml`, then enable a caller and its connection in **Studio → External Access**. The running daemon starts a transport when its first enabled, unexpired binding needs it and stops it when the last eligible binding is disabled or expires. Local clients and browser sessions continue to run.
 
 ```powershell
-# Hot-plug OpenAI Secure MCP Tunnel (optional auto-expiry lease)
-./lrmcp.exe tunnel up openai --ttl 2h
-
-# Hot-plug Cloudflare Tunnel + public loopback HTTP (127.0.0.1:9316)
-./lrmcp.exe tunnel up cloudflare
-
-# Close the remote routes and keep caller access settings
-./lrmcp.exe tunnel down all
+./lrmcp.exe start
+./lrmcp.exe ui
+./lrmcp.exe tunnel status
 ```
 
 <details>
@@ -213,7 +208,7 @@ Copy `config.example.yaml` to `local-runtime-mcp.yaml` beside `lrmcp` (precedenc
 ./lrmcp.exe setup client --id my-app
 ```
 
-Bind the OAuth registration or the OpenAI ingress to an explicit caller in **Studio → External Access**. For a headless HTTP client, issue a Bearer token in the same view and save the one-time value in your secret store.
+`setup oauth` registers credentials on disk. If the daemon is already running, restart it to load the registration. Then bind that registration or the OpenAI ingress to a caller in **Studio → External Access**. For a headless HTTP client, issue a Bearer token in the same view and save the one-time value in your secret store.
 
 | Environment Variable | YAML Field |
 | --- | --- |
@@ -234,8 +229,8 @@ See [docs/connections.md](docs/connections.md) for step-by-step OpenAI, Cloudfla
 ## Workflows & External Access
 
 - **Workflows**. Save a reusable script through `workflows.save` or Studio. Each workflow is a `<namespace>/<action>.{json,js}` pair with declared runtime scopes. Studio offers enablement, source paths, per-workflow Git history, diffs and rollback. Point `workflows.directory` at a standalone Git repository. Import all or selected workflows from another repository, and bind a private remote to sync your own library. Identical imports are skipped and content conflicts leave the local library intact.
-- **Settings → Tunnels**. Start or stop a transport and set its lease. A transport change preserves caller policies and individual connection states.
-- **External Access**. Manage policies for authenticated remote callers, scoped local apps and websites. A remote caller can have multiple independently revocable connections. **Selected Workflows** grants exactly the selected list, including an empty list. **Disable All Callers** preserves the transport and connection settings.
+- **Connection Status**. Inspect browser connections, provider configuration requirements, binding demand, and each transport's runtime state.
+- **External Access**. Manage policies for authenticated remote callers, scoped local apps and websites. Each remote connection has its own enablement and expiry. **Selected Workflows** grants exactly the selected list, including an empty list. **Disable All Callers** stops access while retaining provider configuration and individual connection settings.
 
 ---
 

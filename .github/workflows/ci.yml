@@ -56,7 +56,7 @@ jobs:
         run: |
           $executable = if ($IsWindows) { 'lrmcp.exe' } else { 'lrmcp' }
           $env:LOCAL_RUNTIME_MCP_EXECUTABLE = (Get-Item -LiteralPath $executable).FullName
-          go test ./internal/runtimehost -run 'TestExecutable(Stdio|DetachedDaemonLifecycleAndHotPlug)' -count=2 -v
+          go test ./internal/runtimehost -run 'TestExecutable(Stdio|DetachedDaemonLifecycle)$' -count=2 -v
           if ($LASTEXITCODE -ne 0) { throw 'executable MCP smoke test failed' }
       - if: runner.os == 'Windows'
         name: Verify pinned cloudflared companion

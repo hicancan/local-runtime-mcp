@@ -94,7 +94,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'release executable build failed' }
           if ((go env GOHOSTARCH) -eq "${{ matrix.goarch }}") {
             $env:LOCAL_RUNTIME_MCP_EXECUTABLE = (Get-Item -LiteralPath "dist/$name/${{ matrix.executable }}").FullName
-            go test ./internal/runtimehost -run 'TestExecutable(Stdio|DetachedDaemonLifecycleAndHotPlug)' -count=2 -v
+            go test ./internal/runtimehost -run 'TestExecutable(Stdio|DetachedDaemonLifecycle)$' -count=2 -v
             if ($LASTEXITCODE -ne 0) { throw 'release executable MCP smoke test failed' }
           }
           ./scripts/fetch-cloudflared.ps1 -OperatingSystem "${{ matrix.goos }}" -Architecture "${{ matrix.goarch }}" -DestinationDirectory "dist/$name" -TemporaryDirectory (Join-Path $env:RUNNER_TEMP 'cloudflared-download')

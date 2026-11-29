@@ -74,6 +74,7 @@ func (s *grantStore) saveRemoteLocked(next config.RemoteGrants) error {
 		}
 	}
 	s.remote = next
+	s.signalIngressLocked()
 	return nil
 }
 
@@ -245,40 +246,6 @@ func (s *grantStore) updateRemoteAccess(upd AccessUpdate) error {
 		return err
 	}
 	s.audit.RecordSystem("access", "Updated remote "+upd.Kind+" "+upd.ID, nil)
-	return nil
-}
-
-func (s *grantStore) updateTunnel(upd AccessUpdate) error {
-	if upd.Mode != "" || upd.SetFlows || upd.CallerID != "" || upd.Label != nil {
-		return errors.New("set permissions on the caller, independently of the tunnel")
-	}
-	s.mu.RLock()
-	ctrl := s.tunnels
-	s.mu.RUnlock()
-	if ctrl == nil {
-		return errors.New("tunnel control is unavailable")
-	}
-	if upd.ID != "openai" && upd.ID != "cloudflare" && upd.ID != "http" {
-		return fmt.Errorf("unknown tunnel %q", upd.ID)
-	}
-	ttl := time.Duration(0)
-	if upd.TTLSeconds != nil {
-		ttl = time.Duration(*upd.TTLSeconds) * time.Second
-	}
-	if upd.Enabled != nil {
-		if *upd.Enabled {
-			_, err := ctrl.Up(upd.ID, ttl)
-			return err
-		}
-		_, err := ctrl.Down(upd.ID)
-		return err
-	}
-	for _, st := range ctrl.Status() {
-		if upd.TTLSeconds != nil && st.Name == upd.ID && st.State == "active" {
-			_, err := ctrl.Up(upd.ID, ttl)
-			return err
-		}
-	}
 	return nil
 }
 

@@ -24,11 +24,9 @@ import (
 )
 
 type Options struct {
-	Transport       string   // "daemon" or "stdio"
-	HTTP            bool     // attach public loopback HTTP (9316) on daemon startup
-	Tunnels         []string // optional initial remote wires ("openai", "cloudflare")
-	Executable      string   // current executable for detached daemon auto-spawn
-	Agent           string   // optional logical client/agent label for stdio activity attribution
+	Transport       string // "daemon" or "stdio"
+	Executable      string // current executable for detached daemon auto-spawn
+	Agent           string // optional logical client/agent label for stdio activity attribution
 	Overrides       config.Overrides
 	AutoSpawnDaemon bool // in stdio mode with local.token, spawn detached daemon instead of hosting in-process
 }
@@ -36,19 +34,6 @@ type Options struct {
 func (o Options) Validate() error {
 	if o.Transport != "daemon" && o.Transport != "stdio" {
 		return errors.New("transport must be daemon or stdio")
-	}
-	if o.Transport != "daemon" && (len(o.Tunnels) != 0 || o.HTTP) {
-		return errors.New("tunnels and public HTTP require daemon mode")
-	}
-	seen := make(map[string]bool)
-	for _, name := range o.Tunnels {
-		if name != "openai" && name != "cloudflare" {
-			return fmt.Errorf("unknown tunnel %q; choose openai or cloudflare", name)
-		}
-		if seen[name] {
-			return fmt.Errorf("tunnel %q was selected more than once", name)
-		}
-		seen[name] = true
 	}
 	return nil
 }
@@ -226,6 +211,8 @@ func Run(ctx context.Context, cfg *config.Config, options Options, stdin io.Read
 				}
 				return localErr
 			}
+
+			ingress.Start()
 			localDone := make(chan error, 1)
 			go func() { localDone <- normalizeCancellation(localSrv.Run(daemonCtx)) }()
 			stdioCtx := daemonCtx
@@ -272,17 +259,7 @@ func Run(ctx context.Context, cfg *config.Config, options Options, stdin io.Read
 	}
 	fmt.Fprintf(log, "[daemon] local plane listening on http://%s (mcp=%t, studio=%t, clients=%d)\n", localSrv.Address(), cfg.Local.Token != "", studio != nil, len(cfg.Grants.Clients))
 
-	if options.HTTP {
-		if _, err := ingress.Up("http", 0); err != nil {
-			return err
-		}
-	}
-	for _, tunnel := range options.Tunnels {
-		if _, err := ingress.Up(tunnel, 0); err != nil {
-			return err
-		}
-	}
-
+	ingress.Start()
 	err = normalizeCancellation(localSrv.Run(daemonCtx))
 	ingress.Close()
 	return err

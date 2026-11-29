@@ -19,11 +19,11 @@ Local and remote clients share one running host. Tunnel configuration grants the
 | Browser bridge | Authenticated loopback connection with extension instance and generation checks. The bridge relays the real sender origin for website SDK calls. |
 | Scoped local app | An independent app token grants selected workflows on the owner loopback listener. |
 
-Manage tunnel state and caller access separately. Granting several bindings to one caller gives them the same tool policy. Workflow-only grants allow the selected names. Desktop control IDs, process session IDs, and browser handles coordinate work within the host account. Use distinct accounts or machines for separate trust boundaries.
+Each remote transport runs while at least one enabled, unexpired caller and binding require it. Provider credentials alone do not authorize a caller. Granting several bindings to one caller gives them the same tool policy. Workflow-only grants allow the selected names. Desktop control IDs, process session IDs, and browser handles coordinate work within the host account. Use distinct accounts or machines for separate trust boundaries.
 
 ## OAuth
 
-Register the client's exact callback URI with `lrmcp setup oauth`. The runtime uses Authorization Code flow with S256 PKCE, owner consent, and refresh token rotation. Check the runtime hostname and registered client before providing the owner approval key on the consent page. Keep client secrets and the approval key in their respective clients and operator configuration.
+Register the client's exact callback URI with `lrmcp setup oauth`. Restart a running daemon to load the registered credentials, then assign the registration to a caller in Studio. The runtime uses Authorization Code flow with S256 PKCE, owner consent, and refresh token rotation. Check the runtime hostname and registered client before providing the owner approval key on the consent page. Keep client secrets and the approval key in their respective clients and operator configuration.
 
 Pending consent and authorization codes stay in memory. Valid OAuth token families persist as SHA-256 digests in `lrmcp-oauth-grants.json` and can survive a daemon restart. Disable the relevant binding to stop granting its access. Keep the configuration and backups private, and keep the output of setup commands off shared logs.
 

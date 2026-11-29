@@ -31,6 +31,7 @@ type Config struct {
 	TunnelID  string
 	APIKey    string
 	Authorize transport.RemoteAuthorizer
+	OnStarted func()
 }
 
 func Run(ctx context.Context, server *mcp.Server, cfg Config) error {
@@ -71,6 +72,9 @@ func run(ctx context.Context, server *mcp.Server, cfg Config, controlPlaneURL st
 		stopContext, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
 		return errors.Join(err, client.Stop(stopContext), <-httpDone)
+	}
+	if cfg.OnStarted != nil {
+		cfg.OnStarted()
 	}
 	var result error
 	select {

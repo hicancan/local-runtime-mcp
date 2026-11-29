@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,14 @@ func TestUnifiedDaemonSharesOneHostAcrossStdioProxiesAndHotPlugsHTTP(t *testing.
 		Grants: config.Grants{
 			Clients: []config.ClientGrant{
 				{ID: "studev-win", Token: clientToken},
+			},
+			Remote: config.RemoteGrants{
+				Schema:  1,
+				Callers: []config.RemoteCaller{{ID: "fixture"}},
+				Bindings: []config.RemoteBinding{{
+					ID: "bearer:" + config.PublicBearer, CallerID: "fixture", Kind: "bearer",
+					Channel: "http", Subject: config.PublicBearer, Disabled: true,
+				}},
 			},
 		},
 	}
@@ -125,10 +134,57 @@ func TestUnifiedDaemonSharesOneHostAcrossStdioProxiesAndHotPlugsHTTP(t *testing.
 		t.Fatalf("expected http wire stopped before hot-plug: %+v", status.Tunnels)
 	}
 
-	// Hot-plug public HTTP wire via /admin/tunnels/up without restarting daemon or dropping stdio proxies.
-	if err := transport.AdminRequest(ctx, localAddr, localToken, http.MethodPost, "/admin/tunnels/up", map[string]any{"name": "http"}, nil); err != nil {
-		t.Fatalf("hot-plug http wire failed: %v", err)
+	// Demand from the Studio binding enables the listener without restarting.
+	var bootstrap struct{ URL string }
+	if err := transport.AdminRequest(ctx, localAddr, localToken, http.MethodPost, "/admin/ui/bootstrap", nil, &bootstrap); err != nil {
+		t.Fatal(err)
 	}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	studio := &http.Client{Jar: jar, Timeout: 3 * time.Second}
+	resp, err := studio.Get(bootstrap.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("Studio bootstrap status=%d", resp.StatusCode)
+	}
+	setBinding := func(enabled bool, want string) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"kind": "binding", "id": "bearer:" + config.PublicBearer, "enabled": enabled})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+localAddr+"/ui/api/access/set", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-LRMCP-UI", "1")
+		resp, err := studio.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("Studio update status=%d", resp.StatusCode)
+		}
+		expiry := time.Now().Add(3 * time.Second)
+		for {
+			if err := transport.AdminRequest(ctx, localAddr, localToken, http.MethodGet, "/admin/status", nil, &status); err != nil {
+				t.Fatal(err)
+			}
+			w := findWire(status.Tunnels, "http")
+			if w.State == want && w.Required == enabled {
+				break
+			}
+			if time.Now().After(expiry) {
+				t.Fatalf("expected HTTP %s, got %+v", want, w)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	setBinding(true, "active")
 
 	// Both proxies still see the SAME configured browser bridge via `run`.
 	for idx, session := range []*mcp.ClientSession{client1, client2} {
@@ -167,13 +223,7 @@ func TestUnifiedDaemonSharesOneHostAcrossStdioProxiesAndHotPlugsHTTP(t *testing.
 	check(http.MethodGet, "http://"+publicAddr+"/capabilities", clientToken, http.StatusNotFound)
 	check(http.MethodGet, "http://"+publicAddr+"/admin/status", localToken, http.StatusNotFound)
 
-	// Hot-unplug public HTTP wire cleanly while stdio clients stay alive.
-	if err := transport.AdminRequest(ctx, localAddr, localToken, http.MethodPost, "/admin/tunnels/down", map[string]any{"name": "http"}, nil); err != nil {
-		t.Fatalf("hot-unplug http wire failed: %v", err)
-	}
-	if err := transport.AdminRequest(ctx, localAddr, localToken, http.MethodGet, "/admin/status", nil, &status); err != nil {
-		t.Fatal(err)
-	}
+	setBinding(false, "stopped")
 	if findWire(status.Tunnels, "http").State != "stopped" || status.AttachedStdio != 2 {
 		t.Fatalf("unexpected status after hot-unplug: %+v", status)
 	}

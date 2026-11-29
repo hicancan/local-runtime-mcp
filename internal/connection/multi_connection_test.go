@@ -1,27 +1,26 @@
 package connection
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
+	"net"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/hicancan/local-runtime-mcp/internal/audit"
 	"github.com/hicancan/local-runtime-mcp/internal/config"
 	"github.com/hicancan/local-runtime-mcp/internal/runtimehost"
 )
 
-func TestExplicitTransportAndProviderSelection(t *testing.T) {
+func TestExplicitLocalTransportSelection(t *testing.T) {
 	for _, value := range []Options{
 		{Transport: "stdio"},
 		{Transport: "daemon"},
-		{Transport: "daemon", HTTP: true},
-		{Transport: "daemon", Tunnels: []string{"openai"}},
-		{Transport: "daemon", Tunnels: []string{"cloudflare"}},
-		{Transport: "daemon", HTTP: true, Tunnels: []string{"openai", "cloudflare"}},
 	} {
 		if err := value.Validate(); err != nil {
 			t.Fatal(err)
@@ -32,10 +31,6 @@ func TestExplicitTransportAndProviderSelection(t *testing.T) {
 		{Transport: "sse"},
 		{Transport: "local"},
 		{Transport: "http"},
-		{Transport: "stdio", HTTP: true},
-		{Transport: "stdio", Tunnels: []string{"openai"}},
-		{Transport: "daemon", Tunnels: []string{"unknown"}},
-		{Transport: "daemon", Tunnels: []string{"openai", "openai"}},
 	} {
 		if value.Validate() == nil {
 			t.Fatalf("invalid selection accepted: %+v", value)
@@ -43,104 +38,149 @@ func TestExplicitTransportAndProviderSelection(t *testing.T) {
 	}
 }
 
-func TestIngressManagerHotPlugTTLAndIsolation(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func TestBindingDemandControlsIngress(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-
-	httpAddr := reservePort(t)
 	cfg := config.Default()
-	cfg.Browser = config.Browser{Listen: "127.0.0.1:0", Token: strings.Repeat("b", 32)}
-	cfg.Local = config.Local{Listen: "127.0.0.1:0", Token: strings.Repeat("l", 32)}
-	cfg.HTTP = config.HTTP{Listen: httpAddr, PublicHost: "mcp.example.com", Auth: "bearer", BearerToken: strings.Repeat("p", 32)}
+	cfg.Browser = config.Browser{Listen: "127.0.0.1:0", DisableAutoCDP: true}
+	cfg.HTTP = config.HTTP{Listen: reservePort(t), PublicHost: "fixture.invalid", Auth: "bearer"}
+	cfg.Cloudflare.TunnelToken = "fixture-not-used"
 	cfg.OpenAI = config.OpenAI{TunnelID: "tunnel_0123456789abcdef0123456789abcdef", APIKey: "sk-proj-test-key-0123456789abcdef"}
-
+	cfg.Grants.Remote = config.RemoteGrants{
+		Schema:  1,
+		Callers: []config.RemoteCaller{{ID: "owner"}, {ID: "other"}},
+		Bindings: []config.RemoteBinding{
+			{ID: "bearer:first", CallerID: "owner", Kind: "bearer", Channel: "cloudflare", Subject: "first", CredentialDigest: config.RemoteTokenDigest(strings.Repeat("x", 32))},
+			{ID: "bearer:second", CallerID: "other", Kind: "bearer", Channel: "cloudflare", Subject: "second", CredentialDigest: config.RemoteTokenDigest(strings.Repeat("y", 32))},
+			{ID: "openai:openai", CallerID: "owner", Kind: "openai", Channel: "openai", Subject: "openai", Disabled: true},
+		},
+	}
 	host, err := runtimehost.Start(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = host.Close(context.Background()) })
-
-	var log bytes.Buffer
-	mgr := newIngressManager(ctx, cfg, host, &log, func() int { return 2 })
-	t.Cleanup(mgr.Close)
-
-	var openaiStarts atomic.Int32
-	openaiStarted := make(chan struct{}, 4)
-	openaiFail := make(chan error, 1)
-	mgr.runOpenAI = func(wctx context.Context, _ *config.Config, _ *runtimehost.Host) error {
-		openaiStarts.Add(1)
-		openaiStarted <- struct{}{}
+	defer host.Close(context.Background())
+	manager := newIngressManager(ctx, cfg, host, io.Discard, nil)
+	defer manager.Close()
+	host.SetTunnelController(manager)
+	var cfStarts, openAIStarts atomic.Int32
+	manager.runCloudflare = func(ctx context.Context, _ *config.Config, _ io.Writer, ready func()) error {
+		cfStarts.Add(1)
+		ready()
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	openAIReady := make(chan struct{})
+	openAIFail := make(chan error, 1)
+	stopped := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	manager.runOpenAI = func(ctx context.Context, _ *config.Config, _ *runtimehost.Host, ready func()) error {
+		run := openAIStarts.Add(1)
+		if run == 1 {
+			select {
+			case <-openAIReady:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		ready()
 		select {
-		case err := <-openaiFail:
+		case err := <-openAIFail:
 			return err
-		case <-wctx.Done():
-			return wctx.Err()
+		case <-ctx.Done():
+			if run == 1 {
+				close(stopped)
+				<-release
+			}
+			return ctx.Err()
 		}
 	}
-
-	// Initially all wires are stopped.
-	for _, w := range mgr.Status() {
-		if w.State != "stopped" {
-			t.Fatalf("expected stopped initially: %+v", w)
+	manager.Start()
+	await := func(name, state string, needed bool, bindings int) runtimehost.TunnelStatus {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			w := findWire(manager.Status(), name)
+			if w.State == state && w.Required == needed && w.ActiveBindings == bindings {
+				return w
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s did not reach state=%s required=%v bindings=%d: %+v", name, state, needed, bindings, w)
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
 	}
-
-	// Hot-plug public HTTP wire.
-	statuses, err := mgr.Up("http", 0)
-	if err != nil {
-		t.Fatal(err)
+	set := func(kind, id string, enabled bool, ttl *int64) {
+		t.Helper()
+		if _, err := host.SetAccess(runtimehost.AccessUpdate{Kind: kind, ID: id, Enabled: &enabled, TTLSeconds: ttl}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if findWire(statuses, "http").State != "active" {
-		t.Fatalf("http wire not active: %+v", statuses)
+	cf := await("cloudflare", "active", true, 2)
+	await("http", "active", true, 0)
+	await("openai", "stopped", false, 0)
+	sharedTTL := int64(2)
+	set("binding", "bearer:first", true, &sharedTTL)
+	if updated := await("cloudflare", "active", true, 1); !cf.StartedAt.Equal(*updated.StartedAt) || cfStarts.Load() != 1 {
+		t.Fatal("expiry of one shared binding restarted the route")
 	}
-
-	// Hot-plug OpenAI wire with a short TTL lease; verify it auto-detaches without disturbing HTTP.
-	if _, err := mgr.Up("openai", 250*time.Millisecond); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-openaiStarted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("openai runner did not start")
-	}
-	if findWire(mgr.Status(), "openai").State != "active" || openaiStarts.Load() != 1 {
-		t.Fatalf("openai wire did not start: %+v", mgr.Status())
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for findWire(mgr.Status(), "openai").State != "stopped" {
+	for deadline := time.Now().Add(2 * time.Second); ; {
+		events, err := host.Audit().ListEvents(audit.EventFilter{SessionID: "system:daemon", Limit: 25})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(events, func(e audit.Event) bool {
+			return e.Kind == "access" && e.Summary == "Remote authorization lease expired"
+		}) {
+			break
+		}
 		if time.Now().After(deadline) {
-			t.Fatalf("openai lease did not expire: %+v", mgr.Status())
+			t.Fatal("expiry on a shared route did not emit an access change")
 		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	if findWire(mgr.Status(), "http").State != "active" {
-		t.Fatalf("http wire was disturbed by openai lease expiry: %+v", mgr.Status())
+		time.Sleep(10 * time.Millisecond)
 	}
 
-	// Re-attach OpenAI and inject a provider error; HTTP must survive and OpenAI reports error.
-	if _, err := mgr.Up("openai", 0); err != nil {
-		t.Fatal(err)
+	set("binding", "openai:openai", true, nil)
+	await("openai", "starting", true, 1)
+	close(openAIReady)
+	await("openai", "active", true, 1)
+	set("binding", "openai:openai", false, nil)
+	<-stopped
+	set("binding", "openai:openai", true, nil)
+	await("openai", "stopping", true, 1)
+	if openAIStarts.Load() != 1 {
+		t.Fatal("started a replacement before the previous provider exited")
 	}
-	openaiFail <- errors.New("upstream disconnect")
-	deadline = time.Now().Add(3 * time.Second)
-	for findWire(mgr.Status(), "openai").State != "error" {
-		if time.Now().After(deadline) {
-			t.Fatalf("openai error state not observed: %+v", mgr.Status())
-		}
-		time.Sleep(25 * time.Millisecond)
+	release <- struct{}{}
+	await("openai", "active", true, 1)
+	openAIFail <- errors.New("fixture upstream disconnect")
+	if w := await("openai", "error", true, 1); !strings.Contains(w.LastError, "fixture upstream disconnect") {
+		t.Fatalf("provider error not surfaced: %+v", w)
 	}
-	if !strings.Contains(findWire(mgr.Status(), "openai").LastError, "upstream disconnect") {
-		t.Fatalf("unexpected openai error: %+v", findWire(mgr.Status(), "openai"))
-	}
-	if findWire(mgr.Status(), "http").State != "active" {
-		t.Fatalf("http wire died when openai failed: %+v", mgr.Status())
-	}
+	await("cloudflare", "active", true, 1)
+	set("binding", "openai:openai", false, nil)
+	await("openai", "stopped", false, 0)
 
-	// Hot-unplug all wires cleanly.
-	if _, err := mgr.Down("all"); err != nil {
-		t.Fatal(err)
+	ttl := int64(1)
+	set("remote", "other", true, &ttl)
+	await("cloudflare", "stopped", false, 0)
+	await("http", "stopped", false, 0)
+	conn, err := net.DialTimeout("tcp", cfg.HTTP.Listen, 200*time.Millisecond)
+	if err == nil {
+		conn.Close()
+		t.Fatal("expiry left the Cloudflare loopback HTTP port open")
 	}
-	for _, w := range mgr.Status() {
+	permanent := int64(0)
+	set("binding", "bearer:first", true, &permanent)
+	await("cloudflare", "active", true, 1)
+	await("http", "active", true, 0)
+
+	var done sync.WaitGroup
+	done.Go(manager.Close)
+	done.Go(manager.Close)
+	done.Wait()
+	for _, w := range manager.Status() {
 		if w.State != "stopped" {
 			t.Fatalf("wire did not stop: %+v", w)
 		}
@@ -174,5 +214,3 @@ func findWire(list []runtimehost.TunnelStatus, name string) runtimehost.TunnelSt
 	}
 	return runtimehost.TunnelStatus{}
 }
-
-var _ = io.Discard

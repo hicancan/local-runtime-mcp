@@ -23,24 +23,21 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// TunnelStatus describes the live state of one hot-pluggable remote wire.
+// TunnelStatus combines connector configuration, demand, and local adapter state.
 type TunnelStatus struct {
-	Name                string     `json:"name"`
-	Configured          bool       `json:"configured"`
-	State               string     `json:"state"`
-	Address             string     `json:"address,omitempty"`
-	StartedAt           *time.Time `json:"started_at,omitempty"`
-	ExpiresAt           *time.Time `json:"expires_at,omitempty"`
-	TTLRemainingSeconds int64      `json:"ttl_remaining_seconds,omitempty"`
-	LastError           string     `json:"last_error,omitempty"`
+	Name           string     `json:"name"`
+	Configured     bool       `json:"configured"`
+	Required       bool       `json:"required"`
+	ActiveBindings int        `json:"active_bindings"`
+	State          string     `json:"state"`
+	Address        string     `json:"address,omitempty"`
+	StartedAt      *time.Time `json:"started_at,omitempty"`
+	LastError      string     `json:"last_error,omitempty"`
 }
 
-// TunnelController bridges live remote wire control and runtime telemetry into
-// both the 9317 admin plane and the 9315 browser extension owner panel.
+// TunnelController provides local telemetry for the owner interfaces.
 type TunnelController interface {
 	Status() []TunnelStatus
-	Up(name string, ttl time.Duration) ([]TunnelStatus, error)
-	Down(name string) ([]TunnelStatus, error)
 	AttachedClients() int
 }
 

@@ -4,21 +4,21 @@
 
 本机 MCP 客户端和远端连接接入同一个 lrmcp 守护进程。MCP 提供 `run`、`wait`、`session`，以及调用方策略允许的已保存工作流。接入同一主机的客户端共享进程会话、浏览器实例和桌面协调。Studio 和 `lrmcp audit` 可查阅本机活动记录。
 
-## 启动运行时与管理隧道
+## 启动运行时与查看隧道
 
 ```powershell
 ./lrmcp.exe start
-./lrmcp.exe tunnel up cloudflare
-./lrmcp.exe tunnel up openai --ttl 2h
+./lrmcp.exe ui
 ./lrmcp.exe tunnel status
-./lrmcp.exe tunnel down openai
 ```
 
 在本机 MCP 客户端的设置中，将 `lrmcp serve --transport stdio --agent workstation` 配为启动命令。
 
-隧道可独立启停，本机客户端保持连接。Cloudflare 转发到公网入口的本机回环地址，默认是 `127.0.0.1:9316`。OpenAI 转发到独立的私有回环端点。`lrmcp stop` 会停止守护进程及其隧道。
+在 `local-runtime-mcp.yaml` 中配置服务商，再到 Studio 的「外部接入」添加或启用使用该通道的接入绑定。运行中和重启后，守护进程都根据启用且未过期的调用方与绑定决定哪些通道应当运行。最后一条绑定停用或过期后关闭该通道，本机客户端继续运行。
 
-在 `local-runtime-mcp.yaml` 中配置隧道。Studio 的隧道设置显示运行状态和租期，外部接入管理调用方及其接入绑定。关闭隧道会保留授权和凭据状态，重新开放时仅仍获授权的绑定可发起新调用。
+「连接状态」显示服务商配置要求、接入需求和实际运行状态。Cloudflare 转发到本机回环源站，默认是 `127.0.0.1:9316`。OpenAI 使用独立的私有回环端点。`lrmcp stop` 会停止守护进程及其通道。
+
+升级尚未使用调用方清单的旧配置时，原有凭据和权限会转换成停用的绑定。在「外部接入」启用需要的连接。已有调用方清单的配置会保留各条绑定的启停状态。
 
 ## 凭据与调用方策略
 
@@ -44,15 +44,15 @@
    ./lrmcp.exe setup oauth --client-name workstation --redirect-uri "https://<client-host>/<oauth-callback>"
    ```
 
-4. 将生成的 Client ID 与 Secret 填入客户端，并在 Studio 确认该身份的接入绑定和调用方权限。在 lrmcp 的同意页核对主机名与客户端身份，输入所有者批准密钥。
+4. 命令只注册凭据。守护进程已经运行时，重启以加载注册信息。再到「外部接入」将注册项分配给调用方并启用绑定。将生成的 Client ID 与 Secret 填入客户端，在 lrmcp 的同意页核对主机名与客户端身份，输入所有者批准密钥。
 5. 用该调用方权限允许的一个工具验证连接。
 
-命名令牌可接入与 OAuth 相同的 HTTP 网关。用 `lrmcp setup remote-token --id worker-ro --read-only` 签发一枚令牌，客户端通过 `Authorization: Bearer <token>` 发送。签发输出留在本机保管，隧道凭据留在运行隧道的主机。
+命名令牌可接入与 OAuth 相同的 HTTP 网关。在 Studio 可以在线签发，也可以执行 `lrmcp setup remote-token --id worker-ro --read-only`。命令行新建的绑定默认停用。在已有守护进程运行的情况下，重启加载后到「外部接入」启用。客户端通过 `Authorization: Bearer <token>` 发送，签发输出留在本机保管。
 
 ## 授权生效与到期
 
 OAuth 使用授权码流程、S256 PKCE、精确回调匹配、所有者确认和刷新令牌轮换。待处理同意流程与授权码保留在内存中。有效授权以令牌的 SHA-256 摘要保存在 `lrmcp-oauth-grants.json` 中，可跨重启使用，连续 30 天未刷新后过期。已注册的客户端凭据和所有者批准密钥保留在本机配置中。
 
-调用方策略决定可以使用的操作。「仅指定工作流」按选定名单放行，空名单代表零工作流权限。接入各自停用，隧道启停单独管理。
+调用方策略决定可以使用的操作。「仅指定工作流」按选定名单放行，空名单代表零工作流权限。停用一条接入会保留同一通道上的其他绑定。停用调用方会阻止其全部接入，各条接入设置继续保留。
 
 多客户端可按[并发验收](concurrency-acceptance.zh-CN.md)检查同机共享。多台机器分别使用独立的主机实例和路由，进程与浏览器标识归签发它们的主机所有。

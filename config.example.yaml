@@ -7,10 +7,8 @@
 ##   lrmcp start | stop | status               # manage background user-session daemon
 ##   lrmcp ui                                  # open local-only Studio (/ui)
 ##   lrmcp audit list | search | tail | wait   # query, stream, or zero-poll wait on SQLite WAL + FTS5 audit log
-##   lrmcp tunnel up openai [--ttl 2h]         # hot-plug OpenAI Tunnel wire live (0 daemon restart)
-##   lrmcp tunnel up cloudflare [--ttl 2h]     # hot-plug Cloudflare Tunnel wire live (0 daemon restart)
-##   lrmcp tunnel down openai | cloudflare | all
-##   In Studio, use Settings for tunnels and External Access for caller policies.
+##   lrmcp tunnel status                      # inspect transport demand and observed runtime state
+##   In Studio, edit bindings in External Access and inspect transports in Connection Status.
 
 # Browser-level CDP and extension bridge (Web Bridge, current-site access, Tab Groups)
 browser:
@@ -27,14 +25,16 @@ local:
   # Generate with: lrmcp setup local
   token: "replace-with-a-different-random-local-token-at-least-32-characters"
 
-# Hot-pluggable public / tunnel-facing MCP gateway (never serves /admin, /ui, or LocalApps)
+# Public MCP loopback gateway for Cloudflare or a direct HTTP binding.
 http:
   listen: 127.0.0.1:9316
-  public_host: mcp.example.com
   auth: bearer
+  # Set a public host for Cloudflare or OAuth.
+  # public_host: mcp.example.com
   # For an OAuth client, run:
   # lrmcp setup oauth --client-name chatgpt --redirect-uri "https://chatgpt.com/connector_platform_oauth_redirect"
-  # Setup selects auth: oauth and creates owner_token plus registered clients.
+  # Setup selects auth: oauth and registers credentials. Restart a running daemon,
+  # then assign the registration to a caller in Studio.
   # oauth:
   #   owner_token: "generated-owner-approval-key"
   #   clients:
@@ -43,12 +43,12 @@ http:
   #       redirect_uris:
   #         - "https://chatgpt.com/connector_platform_oauth_redirect"
 
-openai:
-  tunnel_id: "replace-with-your-openai-tunnel-id"
-  api_key: "replace-with-your-openai-tunnel-api-key"
+# openai:
+#   tunnel_id: "replace-with-your-openai-tunnel-id"
+#   api_key: "replace-with-your-openai-tunnel-api-key"
 
-cloudflare:
-  tunnel_token: "replace-with-your-cloudflare-managed-tunnel-token"
+# cloudflare:
+#   tunnel_token: "replace-with-your-cloudflare-managed-tunnel-token"
 
 # Standalone workflows directory (your own local or private Git repo, e.g. local-runtime-workflows).
 # Engine ships zero hardcoded site workflows; import or sync workflows in Studio (/ui -> Workflows).
@@ -57,6 +57,9 @@ workflows:
   directory: workflows
 
 # Caller policies and authentication bindings (Studio -> External Access).
+# A transport starts when an enabled, unexpired caller binding requires it and stops
+# when the last such binding is disabled or expires. Provider credentials configure
+# the transport. Include an explicit binding when you intend to expose remote access.
 grants:
   # Authorized websites via the extension Web Bridge (zero page secrets).
   # web:

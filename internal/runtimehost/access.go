@@ -295,10 +295,6 @@ func (s *grantStore) setAccess(upd AccessUpdate) (AccessSnapshot, error) {
 		}
 		s.audit.RecordSystem("access", fmt.Sprintf("Updated website access %s (enabled=%t mode=%s)", site, existing.Use, existing.Mode), map[string]any{"site": site, "enabled": existing.Use, "mode": existing.Mode})
 
-	case "tunnel":
-		if err := s.updateTunnel(upd); err != nil {
-			return AccessSnapshot{}, err
-		}
 	case "remote", "binding":
 		if err := s.updateRemoteAccess(upd); err != nil {
 			return AccessSnapshot{}, err
@@ -560,6 +556,7 @@ func (s *grantStore) disconnectAllExternal() (AccessSnapshot, error) {
 		}
 	}
 	s.bySite, s.remote, s.clients = nextWeb, nextRemote, nextClients
+	s.signalIngressLocked()
 	s.mu.Unlock()
 	s.audit.RecordSystem("access", "Disabled all external callers", nil)
 	return s.accessSnapshot(), nil

@@ -21,7 +21,6 @@ import (
 	"github.com/hicancan/local-runtime-mcp/internal/connection"
 	"github.com/hicancan/local-runtime-mcp/internal/mcpserver"
 	"github.com/hicancan/local-runtime-mcp/internal/oauth"
-	"github.com/hicancan/local-runtime-mcp/internal/runtimehost"
 	"github.com/hicancan/local-runtime-mcp/internal/transport"
 )
 
@@ -51,7 +50,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "status":
 		return statusCmd(ctx, args[1:], stdout, stderr, configPath)
 	case "tunnel":
-		return tunnelCmd(ctx, args[1:], stdout, stderr, executable, configPath)
+		return tunnelCmd(ctx, args[1:], stdout, stderr, configPath)
 	case "grant":
 		return grantCmd(ctx, args[1:], stdout, stderr, configPath)
 	case "ui":
@@ -105,16 +104,8 @@ func (v *stringList) Set(value string) error {
 
 func daemonCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, executable, configPath string) error {
 	flags := flagSet("lrmcp daemon", stderr)
-	enableHTTP := flags.Bool("http", false, "also open public loopback HTTP listener on startup")
-	var tunnels stringList
-	flags.Var(&tunnels, "tunnel", "initial remote wire: openai or cloudflare; repeat to attach both")
 	browserFlags := addBrowserFlags(flags)
 	localFlags := addLocalFlags(flags)
-	httpFlags := addHTTPFlags(flags)
-	openaiID := flags.String("tunnel-id", "", "OpenAI tunnel ID")
-	openaiKey := flags.String("api-key", "", "OpenAI tunnel API key")
-	cloudflareToken := flags.String("tunnel-token", "", "Cloudflare managed-tunnel token")
-	cloudflared := flags.String("cloudflared", "", "cloudflared companion path")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -123,17 +114,12 @@ func daemonCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	}
 	overrides := browserFlags.overrides()
 	localFlags.apply(&overrides)
-	httpFlags.apply(&overrides)
-	overrides.OpenAITunnelID, overrides.OpenAIAPIKey = *openaiID, *openaiKey
-	overrides.CloudflareTunnelToken, overrides.Cloudflared = *cloudflareToken, *cloudflared
 	cfg, err := config.Resolve(configPath, overrides)
 	if err != nil {
 		return err
 	}
 	options := connection.Options{
 		Transport:  "daemon",
-		HTTP:       *enableHTTP,
-		Tunnels:    tunnels,
 		Executable: executable,
 		Overrides:  overrides,
 	}
@@ -142,25 +128,16 @@ func daemonCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 
 func startCmd(ctx context.Context, args []string, stdout, stderr io.Writer, executable, configPath string) error {
 	flags := flagSet("lrmcp start", stderr)
-	enableHTTP := flags.Bool("http", false, "attach public loopback HTTP wire after ensuring daemon is running")
-	var tunnels stringList
-	flags.Var(&tunnels, "tunnel", "remote wire to attach: openai or cloudflare; may be repeated")
-	ttl := flags.Duration("ttl", 0, "optional automatic expiry lease for attached wires (e.g. 2h)")
 	browserFlags := addBrowserFlags(flags)
 	localFlags := addLocalFlags(flags)
-	httpFlags := addHTTPFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
-	if *ttl < 0 {
-		return errors.New("--ttl cannot be negative")
-	}
 	overrides := browserFlags.overrides()
 	localFlags.apply(&overrides)
-	httpFlags.apply(&overrides)
 	cfg, err := config.Resolve(configPath, overrides)
 	if err != nil {
 		return err
@@ -168,17 +145,6 @@ func startCmd(ctx context.Context, args []string, stdout, stderr io.Writer, exec
 	spawned, err := connection.EnsureDaemon(ctx, executable, cfg, overrides)
 	if err != nil {
 		return err
-	}
-	ttlSeconds := int64(ttl.Seconds())
-	if *enableHTTP {
-		if err := transport.AdminRequest(ctx, cfg.Local.Listen, cfg.Local.Token, http.MethodPost, "/admin/tunnels/up", map[string]any{"name": "http", "ttl_seconds": ttlSeconds}, nil); err != nil {
-			return err
-		}
-	}
-	for _, name := range tunnels {
-		if err := transport.AdminRequest(ctx, cfg.Local.Listen, cfg.Local.Token, http.MethodPost, "/admin/tunnels/up", map[string]any{"name": name, "ttl_seconds": ttlSeconds}, nil); err != nil {
-			return err
-		}
 	}
 	var st connection.DaemonStatus
 	if err := transport.AdminRequest(ctx, cfg.Local.Listen, cfg.Local.Token, http.MethodGet, "/admin/status", nil, &st); err != nil {
@@ -246,119 +212,51 @@ func statusCmd(ctx context.Context, args []string, stdout, stderr io.Writer, con
 	return writeJSON(stdout, map[string]any{"running": true, "daemon": st})
 }
 
-func tunnelCmd(ctx context.Context, args []string, stdout, stderr io.Writer, executable, configPath string) error {
-	if len(args) < 1 {
-		return errors.New("tunnel requires up, down, or status")
+func tunnelCmd(ctx context.Context, args []string, stdout, stderr io.Writer, configPath string) error {
+	if len(args) == 0 || args[0] != "status" {
+		return errors.New("tunnel requires status; manage remote bindings in Studio")
 	}
-	switch args[0] {
-	case "up":
-		if len(args) < 2 || strings.HasPrefix(args[1], "-") {
-			return errors.New("tunnel up requires a wire name: openai, cloudflare, or http")
-		}
-		name := args[1]
-		flags := flagSet("lrmcp tunnel up", stderr)
-		ttl := flags.Duration("ttl", 0, "optional automatic expiry lease (e.g. 2h, 30m)")
-		localFlags := addLocalFlags(flags)
-		if err := flags.Parse(args[2:]); err != nil {
-			return err
-		}
-		if flags.NArg() != 0 {
-			return fmt.Errorf("unexpected argument %q", flags.Arg(0))
-		}
-		if *ttl < 0 {
-			return errors.New("--ttl cannot be negative")
-		}
-		var overrides config.Overrides
-		localFlags.apply(&overrides)
-		cfg, err := config.Resolve(configPath, overrides)
-		if err != nil {
-			return err
-		}
-		if _, err := connection.EnsureDaemon(ctx, executable, cfg, overrides); err != nil {
-			return err
-		}
-		var resp struct {
-			Tunnels []runtimehost.TunnelStatus `json:"tunnels"`
-		}
-		err = transport.AdminRequest(ctx, cfg.Local.Listen, cfg.Local.Token, http.MethodPost, "/admin/tunnels/up", map[string]any{
-			"name":        name,
-			"ttl_seconds": int64(ttl.Seconds()),
-		}, &resp)
-		if err != nil {
-			return err
-		}
-		return writeJSON(stdout, resp)
-
-	case "down":
-		if len(args) < 2 || strings.HasPrefix(args[1], "-") {
-			return errors.New("tunnel down requires a wire name: openai, cloudflare, http, or all")
-		}
-		name := args[1]
-		flags := flagSet("lrmcp tunnel down", stderr)
-		localFlags := addLocalFlags(flags)
-		if err := flags.Parse(args[2:]); err != nil {
-			return err
-		}
-		if flags.NArg() != 0 {
-			return fmt.Errorf("unexpected argument %q", flags.Arg(0))
-		}
-		var overrides config.Overrides
-		localFlags.apply(&overrides)
-		cfg, err := config.Resolve(configPath, overrides)
-		if err != nil {
-			return err
-		}
-		var resp struct {
-			Tunnels []runtimehost.TunnelStatus `json:"tunnels"`
-		}
-		err = transport.AdminRequest(ctx, cfg.Local.Listen, cfg.Local.Token, http.MethodPost, "/admin/tunnels/down", map[string]any{"name": name}, &resp)
-		if err != nil {
-			return err
-		}
-		return writeJSON(stdout, resp)
-
-	case "status":
-		flags := flagSet("lrmcp tunnel status", stderr)
-		localFlags := addLocalFlags(flags)
-		if err := flags.Parse(args[1:]); err != nil {
-			return err
-		}
-		if flags.NArg() != 0 {
-			return fmt.Errorf("unexpected argument %q", flags.Arg(0))
-		}
-		var overrides config.Overrides
-		localFlags.apply(&overrides)
-		cfg, err := config.Resolve(configPath, overrides)
-		if err != nil {
-			return err
-		}
-		var st connection.DaemonStatus
-		if err := transport.AdminRequest(ctx, cfg.Local.Listen, cfg.Local.Token, http.MethodGet, "/admin/status", nil, &st); err != nil {
-			return err
-		}
-		return writeJSON(stdout, map[string]any{"tunnels": st.Tunnels, "remote_grants": st.RemoteGrants})
-
-	default:
-		return errors.New("tunnel requires up, down, or status")
+	flags := flagSet("lrmcp tunnel status", stderr)
+	localFlags := addLocalFlags(flags)
+	if err := flags.Parse(args[1:]); err != nil {
+		return err
 	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	var overrides config.Overrides
+	localFlags.apply(&overrides)
+	cfg, err := config.Resolve(configPath, overrides)
+	if err != nil {
+		return err
+	}
+	var st connection.DaemonStatus
+	if err := transport.AdminRequest(ctx, cfg.Local.Listen, cfg.Local.Token, http.MethodGet, "/admin/status", nil, &st); err != nil {
+		return err
+	}
+	return writeJSON(stdout, map[string]any{"tunnels": st.Tunnels})
 }
 
 func grantCmd(ctx context.Context, args []string, stdout, stderr io.Writer, configPath string) error {
+	const form = "grant remote CALLER_ID --mode full|read_only|workflows [--tool NAME]"
 	if len(args) < 2 || args[0] != "remote" {
-		return errors.New("grant requires: lrmcp grant remote CALLER_ID [--mode full|read_only|workflows] [--tool NAME]")
+		return errors.New("grant requires: lrmcp " + form)
 	}
 	target := args[1]
 	flags := flagSet("lrmcp grant remote", stderr)
 	mode := flags.String("mode", "", "caller policy: full, read_only, or workflows")
 	readOnly := flags.Bool("read-only", false, "restrict this caller to read-only tools")
 	var tools stringList
-	flags.Var(&tools, "tool", "allowlisted tool name (repeatable; empty allows all non-excluded tools)")
+	flags.Var(&tools, "tool", "allowlisted tool name (repeatable; workflows mode with no names grants none)")
 	localFlags := addLocalFlags(flags)
 	if err := flags.Parse(args[2:]); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	if *mode == "" && !*readOnly && len(tools) == 0 {
+		return errors.New("select an access mode: lrmcp " + form)
 	}
 	var overrides config.Overrides
 	localFlags.apply(&overrides)
@@ -422,7 +320,7 @@ func serveCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
 	if *protocol != "stdio" {
-		return errors.New("serve only accepts --transport stdio; use lrmcp daemon / lrmcp start / lrmcp tunnel up for background & remote wires")
+		return errors.New("serve only accepts --transport stdio; use lrmcp start for background operation and Studio to manage remote bindings")
 	}
 	overrides := browserFlags.overrides()
 	localFlags.apply(&overrides)
@@ -533,7 +431,7 @@ func setupLocal(args []string, stdout, stderr io.Writer, configPath string) erro
 		Address  string `json:"address"`
 		NextStep string `json:"next_step"`
 	}{resolvedConfig, cfg.Local.Listen,
-		"Point local MCP clients at `lrmcp serve --transport stdio` (auto-starts the detached daemon) or run `lrmcp start` / `lrmcp tunnel up openai`."})
+		"Use lrmcp serve --transport stdio for local MCP clients or run lrmcp start. Open Studio with lrmcp ui to manage external access."})
 }
 
 func setupClient(args []string, stdout, stderr io.Writer, configPath string) error {
@@ -667,11 +565,6 @@ func setupOAuth(args []string, stdout, stderr io.Writer, configPath string) erro
 		if _, err := oauth.New(validation); err != nil {
 			return err
 		}
-		if newClient {
-			cfg.Grants.Remote.RegisterRemoteBinding(strings.ToLower(client.ID), client.ID, config.RemoteGrant{Mode: "workflows"}, config.RemoteBinding{
-				Kind: config.RemoteOAuth, Channel: cfg.RemoteChannel(), Subject: client.ID,
-			})
-		}
 		if _, err := config.Save(configPath, cfg); err != nil {
 			return err
 		}
@@ -689,7 +582,7 @@ func setupOAuth(args []string, stdout, stderr io.Writer, configPath string) erro
 		RedirectURIs []string `json:"redirect_uris"`
 		NextStep     string   `json:"next_step"`
 	}{"https://" + cfg.HTTP.PublicHost + "/mcp", client.ID, client.Secret, cfg.HTTP.OAuth.OwnerToken, client.RedirectURIs,
-		"Enter client_id and client_secret in the client. On the consent page, enter owner_token to approve access. Keep these credentials private."})
+		"Restart a running daemon to load the registration, then assign and enable it in Studio. Enter client_id and client_secret in the client and use owner_token to approve the OAuth consent."})
 }
 
 func secret() (string, error) {
@@ -719,18 +612,6 @@ func (v localFlagValues) apply(o *config.Overrides) {
 	o.LocalToken = *v.token
 }
 
-type httpFlagValues struct{ listen, hostname, token, auth *string }
-
-func addHTTPFlags(flags *flag.FlagSet) httpFlagValues {
-	return httpFlagValues{flags.String("listen", "", "public-auth loopback HTTP listen address"), flags.String("hostname", "", "public MCP hostname"), flags.String("token", "", "static HTTP Bearer token"), flags.String("http-auth", "", "public HTTP authentication: bearer or oauth")}
-}
-func (v httpFlagValues) apply(o *config.Overrides) {
-	o.HTTPListen = *v.listen
-	o.HTTPPublicHost = *v.hostname
-	o.HTTPBearerToken = *v.token
-	o.HTTPAuth = *v.auth
-}
-
 func flagSet(name string, stderr io.Writer) *flag.FlagSet {
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -747,14 +628,12 @@ func usage(writer io.Writer) {
 
 Usage:
   lrmcp serve --transport stdio [--agent NAME]       Pure stdio MCP proxy (auto-starts detached daemon)
-  lrmcp start [--http] [--tunnel openai|cloudflare] [--ttl 2h]
+  lrmcp start                                        Start the detached daemon
   lrmcp stop                                         Gracefully stop the running daemon
   lrmcp status                                       Inspect live daemon, browser profiles, and tunnels
-  lrmcp daemon [--http] [--tunnel openai|cloudflare] Run unified daemon in foreground
-  lrmcp tunnel up <openai|cloudflare|http> [--ttl 2h]
-  lrmcp tunnel down <openai|cloudflare|http|all>
-  lrmcp tunnel status
-  lrmcp grant remote CALLER_ID [--mode full|read_only|workflows] [--tool NAME]
+  lrmcp daemon                                       Run the daemon in the foreground
+  lrmcp tunnel status                                Inspect routes used by active remote bindings
+  lrmcp grant remote CALLER_ID --mode full|read_only|workflows [--tool NAME]
   lrmcp ui [--no-open]                               Open local Sovereign Activity & Audit Studio
   lrmcp audit list [--limit N] [--agent ID] [--assignee ID] [--parent ID] [--status ST]  List audited sessions/tasks
   lrmcp audit events [--session ID] [--compact]      List recorded tool calls & notes
@@ -783,8 +662,8 @@ Unified architecture:
   One detached user-session daemon owns the OS runtime (127.0.0.1:9317) and the
   bidirectional browser extension bridge (127.0.0.1:9315). All local MCP clients
   attach concurrently as stateless thin proxies; closing any IDE never stops the
-  daemon. Remote wires (openai, cloudflare, http) plug and unplug live without
-  restarting the daemon. Caller bindings and policies live in grants.remote.
+  daemon. Enabled remote bindings determine which routes run. Edit caller
+  policies and bindings in Studio under External Access.
 
 Project: https://github.com/hicancan/local-runtime-mcp
 License: GNU AGPL v3.0 only

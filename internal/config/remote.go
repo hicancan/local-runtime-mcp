@@ -96,7 +96,8 @@ func (r *RemoteGrants) RegisterRemoteBinding(id, label string, policy RemoteGran
 
 // NormalizeRemoteGrants converts an existing installation's separate HTTP,
 // OpenAI and named bearer policies without merging identities or broadening
-// their permissions. Saving after conversion writes only the new schema.
+// their permissions. The legacy schema did not persist an enabled route.
+// Saving after conversion writes inactive bindings for the operator to enable.
 func (cfg *Config) NormalizeRemoteGrants() {
 	remote := &cfg.Grants.Remote
 	if remote.Schema != 0 || len(remote.Callers) != 0 || len(remote.Bindings) != 0 {
@@ -116,14 +117,14 @@ func (cfg *Config) NormalizeRemoteGrants() {
 	channel := cfg.RemoteChannel()
 	next := RemoteGrants{Schema: 1}
 	if cfg.OpenAI.TunnelID != "" || cfg.OpenAI.APIKey != "" || remote.OpenAI.ReadOnly || len(remote.OpenAI.Tools) > 0 || remote.OpenAI.Mode != "" {
-		next.RegisterRemoteBinding("openai", "OpenAI Tunnel", remote.OpenAI, RemoteBinding{Kind: RemoteOpenAI, Channel: "openai", Subject: "openai"})
+		next.RegisterRemoteBinding("openai", "OpenAI Tunnel", remote.OpenAI, RemoteBinding{Kind: RemoteOpenAI, Channel: "openai", Subject: "openai", Disabled: true})
 	}
 	if cfg.HTTP.Auth == "oauth" {
 		for _, client := range cfg.HTTP.OAuth.Clients {
-			next.RegisterRemoteBinding(strings.ToLower(client.ID), client.ID, remote.HTTP, RemoteBinding{Kind: RemoteOAuth, Channel: channel, Subject: client.ID})
+			next.RegisterRemoteBinding(strings.ToLower(client.ID), client.ID, remote.HTTP, RemoteBinding{Kind: RemoteOAuth, Channel: channel, Subject: client.ID, Disabled: true})
 		}
 	} else if cfg.HTTP.BearerToken != "" {
-		next.RegisterRemoteBinding("http", "HTTP bearer", remote.HTTP, RemoteBinding{Kind: RemoteBearer, Channel: channel, Subject: PublicBearer})
+		next.RegisterRemoteBinding("http", "HTTP bearer", remote.HTTP, RemoteBinding{Kind: RemoteBearer, Channel: channel, Subject: PublicBearer, Disabled: true})
 	}
 	for _, token := range remote.Tokens {
 		// The old gateway policy and token policy were both enforced.
@@ -143,7 +144,7 @@ func (cfg *Config) NormalizeRemoteGrants() {
 		}
 		next.RegisterRemoteBinding(token.ID, token.ID, policy, RemoteBinding{
 			Kind: RemoteBearer, Channel: channel, Subject: token.ID, CredentialDigest: digest,
-			Disabled: token.Disabled, ExpiresAt: token.ExpiresAt,
+			Disabled: true, ExpiresAt: token.ExpiresAt,
 		})
 	}
 	*remote = next

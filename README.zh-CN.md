@@ -31,21 +31,21 @@
 | **并发与状态** | 每步来回刷大模型，中间数据撑爆上下文 | **按会话常驻的并发 JS 引擎**（`Promise.allSettled`、AST 跨轮持久化、裸表达式回显）——内存内过滤，只吐精炼结果 |
 | **浏览器与 DevTools** | 每端独立 `npx`/Node 进程，换端反复弹窗；扩展 `chrome.debugger` 弹横幅冲突 | **全机唯一浏览器根级 CDP 长连接**（`DevToolsActivePort`）：点一次允许，全端共享免打扰。完整 DevTools + **进程级 `Tracing.start`** + 内核 Performance API + 缩放感知元素截图 + **AX 增量 Diff（体积 -77.8%）** |
 | **配套浏览器扩展** | 沉重的 `debugger` 调度器 | 轻量扩展负责 Web Bridge、当前网站接入和原生 `tabGroups` |
-| **跨域协同与云端** | 仅限本地浏览器，各工具割裂 | 原生 `proc`（pipe/PTY）、SHA-256 原子文本与二进制 `fs`、`img`、Rust Windows WGC/UIA 桌面控制，外加热插拔 **OpenAI & Cloudflare 隧道** |
+| **跨域协同与云端** | 仅限本地浏览器，各工具割裂 | 原生 `proc`（pipe/PTY）、SHA-256 原子文本与二进制 `fs`、`img`、Rust Windows WGC/UIA 桌面控制，及按接入绑定启停的 **OpenAI 和 Cloudflare 隧道** |
 | **治理与任务总线** | 无跨端任务审计、轮询脚本泛滥、常留僵尸页 | 嵌入式 **SQLite WAL + FTS5 审计与跨端任务信道**（`session` 委派回执 + 零轮询 `wait`）、本机 `/ui` 活动台、`session(done)` 自动回收临时页、**零外部遥测** |
 
 ---
 
 ## 大一统架构
 
-全机只运行一个独立的用户会话守护进程，统一托管本机总线（`127.0.0.1:9317`）、原生浏览器根级 CDP 长连（Edge/Chrome `DevToolsActivePort`）、回环轻扩展桥（`127.0.0.1:9315`）与热插拔公网面（`127.0.0.1:9316`）。关闭任何 IDE 或 CLI 都不会让守护进程或浏览器长连接掉线。
+全机共用一个用户会话守护进程，托管本机接口（`127.0.0.1:9317`）、浏览器级 CDP 连接（Edge/Chrome `DevToolsActivePort`）、扩展回环桥（`127.0.0.1:9315`）和远程通道。Cloudflare 的回环源站默认是 `127.0.0.1:9316`。关闭 IDE 后，守护进程和浏览器会话继续运行。
 
 ```mermaid
 flowchart TB
-    subgraph Callers["① 多端调用侧（本质同构 · 只差网线与 Grant 权限）"]
+    subgraph Callers["① 调用方与接入"]
         Local["本地客户端<br/>IDE / CLI / WSL<br/>无状态 stdio 薄代理 → :9317"]
-        Cloud["云端客户端<br/>ChatGPT / Gemini / 远端<br/>热插拔 OpenAI & Cloudflare → :9316"]
-        Scoped["受控应用与主人<br/>命名 Bearer 令牌 · 本机 /ui"]
+        Cloud["云端调用方<br/>OpenAI Tunnel 或经 :9316 的 Cloudflare<br/>按凭据识别接入绑定"]
+        Scoped["本机应用与管理端<br/>应用令牌 · 本机 /ui"]
     end
 
     subgraph Runtime["② 本机唯一常驻核心（lrmcp 单二进制） ⇄ 零 debugger 轻扩展"]
@@ -186,17 +186,12 @@ const [snap, css, reqs] = await Promise.all([
 
 ## 远程隧道与 OAuth
 
-在运行中的守护进程上**零重启热插拔**公网外线，插拔过程完全不打断本地客户端或浏览器长连接：
+在 `local-runtime-mcp.yaml` 中配置隧道服务商，再到 **Studio → 外部接入** 启用调用方及其接入。第一条启用且未过期的接入会自动启动对应通道，最后一条停用或到期时自动关闭。这个过程无需重启守护进程，本机客户端和浏览器会话可以继续使用。
 
 ```powershell
-# 热插 OpenAI Secure MCP Tunnel（支持到期自动断开租约）
-./lrmcp.exe tunnel up openai --ttl 2h
-
-# 热插 Cloudflare Tunnel + 公网回环 HTTP（127.0.0.1:9316）
-./lrmcp.exe tunnel up cloudflare
-
-# 停止公网通道并保留调用方配置
-./lrmcp.exe tunnel down all
+./lrmcp.exe start
+./lrmcp.exe ui
+./lrmcp.exe tunnel status
 ```
 
 <details>
@@ -213,7 +208,7 @@ const [snap, css, reqs] = await Promise.all([
 ./lrmcp.exe setup client --id my-app
 ```
 
-在 **Studio → 外部接入** 中，将 OAuth 客户端或 OpenAI 入口绑定到调用方。无交互的 HTTP 客户端可在同一页面签发 Bearer 令牌，签发后将一次性显示的值保存到自己的密钥源。
+`setup oauth` 将注册凭据写入配置。守护进程已经运行时，重启以加载注册信息，再到 **Studio → 外部接入** 将 OAuth 注册项或 OpenAI 入口绑定到调用方。无交互的 HTTP 客户端可在同一页面签发 Bearer 令牌，将一次性显示的值保存到密钥源。
 
 | 环境变量 | 对应 YAML 字段 |
 | --- | --- |
@@ -234,8 +229,8 @@ const [snap, css, reqs] = await Promise.all([
 ## 工作流与外部接入
 
 - **工作流**。通过 `workflows.save` 或 Studio 保存脚本，每条工作流由一对 `<命名空间>/<名称>.{json,js}` 文件组成，并声明可用范围。Studio 支持启停、打开目录、查看每条工作流的 Git 历史、差异与回滚。`workflows.directory` 指向独立 Git 仓库，可从其他仓库按名称导入，也可绑定私有远端同步自己的工作流库。相同内容会跳过，同名冲突保留本机文件。
-- **基础设置 → 隧道**。控制通道启停和租约。启停通道时，各调用方的授权和接入开关继续保留。
-- **外部接入**。管理远端调用方、本机应用和网站的权限。一个远端调用方可有多条接入，每条可以单独撤销。「仅指定工作流」按已勾选的名单生效，空名单代表零工作流权限。「停用全部调用方」保留通道和接入配置。
+- **连接状态**。查看浏览器连接、服务商配置要求、接入需求和各通道的实际运行状态。
+- **外部接入**。管理远端调用方、本机应用和网站的权限。远端调用方的每条接入均可独立启用或设定有效期。「仅指定工作流」按已勾选的名单生效，空名单代表零工作流权限。「停用全部调用方」会断开访问，保留服务商配置和各条接入的设置。
 
 ---
 

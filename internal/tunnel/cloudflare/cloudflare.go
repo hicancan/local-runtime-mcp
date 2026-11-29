@@ -19,6 +19,7 @@ type Config struct {
 	SensitiveEnvironmentNames []string
 	Stdout                    io.Writer
 	Stderr                    io.Writer
+	OnStarted                 func()
 }
 
 func Run(ctx context.Context, cfg Config) error {
@@ -37,7 +38,15 @@ func Run(ctx context.Context, cfg Config) error {
 	command.Stdout = cfg.Stdout
 	command.Stderr = cfg.Stderr
 	configureCommand(command)
-	if err := command.Run(); err != nil && !errors.Is(ctx.Err(), context.Canceled) {
+	if err := command.Start(); err != nil && ctx.Err() == nil {
+		return fmt.Errorf("cloudflared: %w", err)
+	} else if err != nil {
+		return ctx.Err()
+	}
+	if cfg.OnStarted != nil {
+		cfg.OnStarted()
+	}
+	if err := command.Wait(); err != nil && !errors.Is(ctx.Err(), context.Canceled) {
 		return fmt.Errorf("cloudflared: %w", err)
 	}
 	return nil

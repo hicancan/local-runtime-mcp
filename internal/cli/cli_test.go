@@ -33,7 +33,7 @@ func TestHelpDescribesUnifiedCommands(t *testing.T) {
 	}
 	for _, value := range []string{
 		"serve --transport stdio", "lrmcp start", "lrmcp stop", "lrmcp status",
-		"lrmcp daemon", "lrmcp tunnel up", "lrmcp tunnel down", "lrmcp grant remote",
+		"lrmcp daemon", "lrmcp tunnel status", "lrmcp grant remote",
 		"lrmcp ui", "lrmcp audit list", "lrmcp audit search", "lrmcp audit tail", "lrmcp audit export", "lrmcp audit delete",
 		"setup browser", "setup local", "setup client", "setup oauth", "setup remote-token", config.FileName,
 		"command line > LOCAL_RUNTIME_MCP_* environment > YAML > defaults",
@@ -43,7 +43,7 @@ func TestHelpDescribesUnifiedCommands(t *testing.T) {
 			t.Fatalf("help is missing %q: %q", value, output.String())
 		}
 	}
-	for _, legacy := range []string{"connect openai", "expose cloudflare", "browser-setup", "serve --transport local", "serve --transport http", "--model"} {
+	for _, legacy := range []string{"connect openai", "expose cloudflare", "browser-setup", "serve --transport local", "serve --transport http", "lrmcp tunnel up", "lrmcp tunnel down", "--tunnel", "--ttl", "--model"} {
 		if strings.Contains(output.String(), legacy) {
 			t.Fatalf("help still contains removed command %q: %q", legacy, output.String())
 		}
@@ -59,6 +59,14 @@ func TestRemovedCommandsAreUnknown(t *testing.T) {
 		{"browser-setup"},
 		{"tunnel", "openai"},
 		{"tunnel", "cloudflare"},
+		{"tunnel", "up", "cloudflare"},
+		{"tunnel", "down", "openai"},
+		{"start", "--tunnel", "cloudflare"},
+		{"start", "--ttl", "1h"},
+		{"start", "--http"},
+		{"daemon", "--tunnel", "openai"},
+		{"daemon", "--ttl", "1h"},
+		{"daemon", "--http"},
 		{"serve", "stdio"},
 		{"serve", "--transport", "local"},
 		{"serve", "--transport", "http"},
@@ -95,6 +103,7 @@ func TestCommandGroupsRejectUnknownMembers(t *testing.T) {
 		{"tunnel", "up"},
 		{"tunnel", "down"},
 		{"tunnel", "stdio"},
+		{"tunnel", "status", "openai"},
 		{"grant"},
 		{"grant", "web"},
 		{"grant", "remote", "unknown"},
@@ -127,6 +136,16 @@ func TestGrantRemotePersistsOffline(t *testing.T) {
 	callers := saved.Grants.Remote.Callers
 	if len(callers) != 1 || !callers[0].ReadOnly || len(callers[0].Tools) != 1 || callers[0].Tools[0] != "filesystem_read_text" {
 		t.Fatalf("unexpected persisted remote grant: %+v", saved.Grants.Remote)
+	}
+	if err := run(context.Background(), []string{"grant", "remote", "openai"}, strings.NewReader(""), &out, &errBuf, executable); err == nil {
+		t.Fatal("missing access mode widened the existing grant")
+	}
+	if err := run(context.Background(), []string{"grant", "remote", "openai", "--mode", "workflows"}, strings.NewReader(""), &out, &errBuf, executable); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = config.Load(filepath.Join(root, config.FileName))
+	if err != nil || saved.Grants.Remote.Callers[0].EffectiveMode() != "workflows" || len(saved.Grants.Remote.Callers[0].Tools) != 0 {
+		t.Fatalf("empty workflow allowlist was not saved as a restriction: %v", err)
 	}
 }
 
@@ -190,6 +209,22 @@ func TestSetupRemoteTokenPersistsOnlyDigest(t *testing.T) {
 	cfg, err := config.Load(filepath.Join(root, config.FileName))
 	if err != nil || len(cfg.Grants.Remote.Bindings) != 1 || cfg.Grants.Remote.Bindings[0].CredentialDigest != config.RemoteTokenDigest(created.Token) {
 		t.Fatalf("remote token digest not persisted cleanly (%v)", err)
+	}
+	if !cfg.Grants.Remote.Bindings[0].Disabled {
+		t.Fatal("issuance unexpectedly enabled its binding")
+	}
+	cfg.Grants.Remote.Bindings[0].Disabled = false
+	path := filepath.Join(root, config.FileName)
+	if _, err := config.Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := run(context.Background(), []string{"setup", "remote-token", "--id", "astra-1", "--rotate"}, strings.NewReader(""), &out, &errBuf, executable); err != nil {
+		t.Fatalf("rotate remote token: %v", err)
+	}
+	rotated, err := config.Load(path)
+	if err != nil || rotated.Grants.Remote.Bindings[0].Disabled || rotated.Grants.Remote.Bindings[0].CredentialDigest == config.RemoteTokenDigest(created.Token) {
+		t.Fatalf("rotation changed binding state or retained old token: %v", err)
 	}
 	out.Reset()
 	if err := run(context.Background(), []string{"setup", "remote-token", "--id", "astra-1", "--show"}, strings.NewReader(""), &out, &errBuf, executable); err == nil || strings.Contains(out.String(), created.Token) {
