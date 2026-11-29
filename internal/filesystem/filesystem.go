@@ -110,11 +110,13 @@ func commitIdentity(path string) (string, error) {
 }
 
 const (
-	defaultTextBytes  = 1 << 20
-	maxTextBytes      = 8 << 20
-	defaultResults    = 200
-	defaultEntries    = 1_000
-	maxMatchLineBytes = 4096
+	defaultTextBytes   = 1 << 20
+	maxTextBytes       = 8 << 20
+	defaultBinaryBytes = 16 << 20
+	maxBinaryBytes     = 64 << 20
+	defaultResults     = 200
+	defaultEntries     = 1_000
+	maxMatchLineBytes  = 4096
 )
 
 func truncateUTF8Bytes(data []byte, maxBytes int) string {
@@ -396,25 +398,64 @@ func appendTextBytes(data, fragment []byte, limit int) []byte {
 	return append(data, fragment...)
 }
 
-func (s *Service) WriteText(ctx context.Context, path, content string, options WriteTextOptions) (TextWriteResult, error) {
+func ReadBytes(path string, options ReadBytesOptions) (BytesReadResult, error) {
+	return ReadBytesContext(context.Background(), path, options)
+}
+
+func ReadBytesContext(ctx context.Context, path string, options ReadBytesOptions) (BytesReadResult, error) {
+	if err := ctx.Err(); err != nil {
+		return BytesReadResult{}, err
+	}
 	resolved, err := resolve(path)
 	if err != nil {
-		return TextWriteResult{}, err
+		return BytesReadResult{}, err
 	}
-	if options.Mode != "create" && options.Mode != "replace" {
-		return TextWriteResult{}, errors.New("mode must be create or replace")
-	}
-	if options.Mode == "replace" && !validHash(options.ExpectedSHA256) {
-		return TextWriteResult{}, errors.New("replace requires expected_sha256 containing 64 hexadecimal characters")
-	}
-	if options.Mode == "create" && options.ExpectedSHA256 != "" {
-		return TextWriteResult{}, errors.New("create cannot include expected_sha256")
-	}
-	unlock, err := s.acquire(ctx, resolved)
+	info, err := os.Stat(resolved)
 	if err != nil {
-		return TextWriteResult{}, err
+		return BytesReadResult{}, err
 	}
-	defer unlock()
+	if !info.Mode().IsRegular() {
+		return BytesReadResult{}, errors.New("read path must be a regular file")
+	}
+	limit := options.MaxBytes
+	if limit == 0 {
+		limit = defaultBinaryBytes
+	}
+	if limit < 1 || limit > maxBinaryBytes {
+		return BytesReadResult{}, fmt.Errorf("max_bytes must be between 1 and %d", maxBinaryBytes)
+	}
+	if info.Size() > int64(limit) {
+		return BytesReadResult{}, fmt.Errorf("file exceeds max_bytes limit of %d bytes", limit)
+	}
+	file, err := os.Open(resolved)
+	if err != nil {
+		return BytesReadResult{}, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	if err != nil {
+		return BytesReadResult{}, err
+	}
+	if len(data) > limit {
+		return BytesReadResult{}, fmt.Errorf("file exceeds max_bytes limit of %d bytes", limit)
+	}
+	prefix := data
+	if len(prefix) > 512 {
+		prefix = prefix[:512]
+	}
+	res := BytesReadResult{
+		Path:     resolved,
+		Data:     data,
+		Size:     int64(len(data)),
+		MIMEType: detectMIME(resolved, prefix),
+	}
+	if options.WithSHA256 {
+		res.SHA256 = hashBytes(data)
+	}
+	return res, nil
+}
+
+func (s *Service) WriteText(ctx context.Context, path, content string, options WriteTextOptions) (TextWriteResult, error) {
 	data := []byte(content)
 	if len(data) > maxTextBytes {
 		return TextWriteResult{}, fmt.Errorf("content exceeds limit of %d bytes", maxTextBytes)
@@ -422,6 +463,31 @@ func (s *Service) WriteText(ctx context.Context, path, content string, options W
 	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
 		return TextWriteResult{}, errors.New("content must be valid UTF-8")
 	}
+	return s.WriteBytes(ctx, path, data, options)
+}
+
+func (s *Service) WriteBytes(ctx context.Context, path string, data []byte, options WriteTextOptions) (TextWriteResult, error) {
+	resolved, err := resolve(path)
+	if err != nil {
+		return TextWriteResult{}, err
+	}
+	if options.Mode != "create" && options.Mode != "replace" && options.Mode != "overwrite" {
+		return TextWriteResult{}, errors.New("mode must be create, replace, or overwrite")
+	}
+	if options.Mode == "replace" && !validHash(options.ExpectedSHA256) {
+		return TextWriteResult{}, errors.New("replace requires expected_sha256 containing 64 hexadecimal characters")
+	}
+	if (options.Mode == "create" || options.Mode == "overwrite") && options.ExpectedSHA256 != "" {
+		return TextWriteResult{}, fmt.Errorf("%s cannot include expected_sha256", options.Mode)
+	}
+	if len(data) > maxBinaryBytes {
+		return TextWriteResult{}, fmt.Errorf("content exceeds limit of %d bytes", maxBinaryBytes)
+	}
+	unlock, err := s.acquire(ctx, resolved)
+	if err != nil {
+		return TextWriteResult{}, err
+	}
+	defer unlock()
 	created := false
 	mode := os.FileMode(0o644)
 	info, statErr := os.Lstat(resolved)

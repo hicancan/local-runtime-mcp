@@ -1,12 +1,9 @@
 package capability
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,17 +15,26 @@ import (
 const definitionJSON = `{
   "title":"Echo a page value",
   "description":"Read a value from the selected page",
+  "scopes":["tab"],
   "origins":["https://example.test"],
   "inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false},
   "outputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false},
   "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}
 }`
 
+const workflowDefinitionJSON = `{
+  "title":"Export chat",
+  "description":"Export a conversation using browser and binary fs.write",
+  "scopes":["browser","fs.write"],
+  "origins":["https://example.test"],
+  "inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false},
+  "outputSchema":{"type":"object","properties":{"saved":{"type":"string"}},"required":["saved"],"additionalProperties":false},
+  "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}
+}`
+
 type fakeBrowser struct {
 	tabs     []browser.Tab
 	tabCalls int
-	actions  []browser.Action
-	act      func(context.Context, browser.Action) (browser.ActionResult, error)
 }
 
 func (b *fakeBrowser) Tabs(ctx context.Context, instance string) ([]browser.Tab, error) {
@@ -36,12 +42,25 @@ func (b *fakeBrowser) Tabs(ctx context.Context, instance string) ([]browser.Tab,
 	return b.tabs, ctx.Err()
 }
 
-func (b *fakeBrowser) Act(ctx context.Context, action browser.Action) (browser.ActionResult, error) {
-	b.actions = append(b.actions, action)
-	if b.act != nil {
-		return b.act(ctx, action)
+type fakeRunner struct {
+	calls []RunRequest
+	run   func(context.Context, RunRequest) (RunResult, error)
+}
+
+func (f *fakeRunner) RunCapability(ctx context.Context, req RunRequest) (RunResult, error) {
+	f.calls = append(f.calls, req)
+	if f.run != nil {
+		return f.run(ctx, req)
 	}
-	return browser.ActionResult{Success: true, Value: map[string]any{"text": "answer"}}, nil
+	raw := map[string]any{"text": req.Input["text"]}
+	if req.ValidateOutput != nil {
+		val, err := req.ValidateOutput(raw)
+		if err != nil {
+			return RunResult{Status: "error", Error: err.Error()}, nil
+		}
+		return RunResult{Status: "done", Value: val}, nil
+	}
+	return RunResult{Status: "done", Value: raw}, nil
 }
 
 func writeCapability(t *testing.T, root, name, definition, script string) {
@@ -58,35 +77,50 @@ func writeCapability(t *testing.T, root, name, definition, script string) {
 	}
 }
 
-func registryFixture(t *testing.T) (*Registry, *fakeBrowser) {
+func registryFixture(t *testing.T) (*Registry, *fakeBrowser, *fakeRunner) {
 	t.Helper()
 	root := t.TempDir()
-	writeCapability(t, root, "example/echo", definitionJSON, "async function(input) { return {text:input.text}; }")
+	writeCapability(t, root, "example/echo", definitionJSON, "async function(input, { tab }) { return await tab.eval(x => ({text:x}), input.text); }")
 	b := &fakeBrowser{tabs: []browser.Tab{{ID: "tab", BrowserID: "profile", URL: "https://example.test/course?private=not-returned"}}}
 	r, err := Load(root, b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return r, b
+	runner := &fakeRunner{}
+	r.SetRunner(runner)
+	return r, b, runner
 }
 
 func TestLoadTreeHasOneIdentityAndDetachedDefinitions(t *testing.T) {
 	root := t.TempDir()
-	writeCapability(t, root, "z/read", definitionJSON, "input => ({text:input.text})")
-	writeCapability(t, root, "a/read", definitionJSON, "input => ({text:input.text})")
+	writeCapability(t, root, "z/read", definitionJSON, "async (input, {tab}) => ({text:input.text})")
+	writeCapability(t, root, "a/read", definitionJSON, "async (input, {tab}) => ({text:input.text})")
+	writeCapability(t, root, "host/cli", `{
+		"description":"Local CLI tool",
+		"scopes":["proc"],
+		"programs":["C:\\Tools\\demo.exe"],
+		"inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+		"outputSchema":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false},
+		"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+	}`, "async () => ({ok:true})")
 	r, err := Load(root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	listed := r.List()
 	if len(listed) != 2 || listed[0].Name != "a.read" || listed[1].Name != "z.read" {
-		t.Fatal(listed)
+		t.Fatalf("List() should omit local-only proc tools: %+v", listed)
+	}
+	all := r.AllDefinitions()
+	if len(all) != 3 || !all[1].IsLocalOnly() {
+		t.Fatalf("AllDefinitions() should include local-only tool: %+v", all)
 	}
 	listed[0].Origins[0] = "https://other.test"
+	listed[0].Scopes[0] = "proc"
 	listed[0].InputSchema[0] = '!'
 	listed[0].Annotations.ReadOnlyHint = false
 	actual := r.List()[0]
-	if actual.Origins[0] != "https://example.test" || actual.InputSchema[0] != '{' || !actual.Annotations.ReadOnlyHint {
+	if actual.Origins[0] != "https://example.test" || actual.Scopes[0] != "tab" || actual.InputSchema[0] != '{' || !actual.Annotations.ReadOnlyHint {
 		t.Fatal("List exposed mutable registry state")
 	}
 	empty, err := Load("", nil)
@@ -101,6 +135,14 @@ func TestLoadTreeHasOneIdentityAndDetachedDefinitions(t *testing.T) {
 func TestLoadRejectsInvalidOrAmbiguousDefinitions(t *testing.T) {
 	for _, tc := range []struct{ name, definition string }{
 		{"unknown-field", strings.Replace(definitionJSON, `"title":`, `"unexpected":true,"title":`, 1)},
+		{"legacy-command-rejected", strings.Replace(definitionJSON, `"scopes":["tab"],`, `"command":{"executable":"x"},`, 1)},
+		{"missing-scopes", strings.Replace(definitionJSON, `"scopes":["tab"],`, ``, 1)},
+		{"unknown-scope", strings.Replace(definitionJSON, `"scopes":["tab"]`, `"scopes":["magic"]`, 1)},
+		{"tab-and-browser-conflict", strings.Replace(definitionJSON, `"scopes":["tab"]`, `"scopes":["tab","browser"]`, 1)},
+		{"fs-write-with-readonly", strings.Replace(workflowDefinitionJSON, `"readOnlyHint":false`, `"readOnlyHint":true`, 1)},
+		{"tab-without-origins", strings.Replace(definitionJSON, `"origins":["https://example.test"],`, ``, 1)},
+		{"origins-without-browser-or-tab", strings.Replace(definitionJSON, `"scopes":["tab"]`, `"scopes":["fs.read"]`, 1)},
+		{"programs-without-proc", strings.Replace(definitionJSON, `"scopes":["tab"],`, `"scopes":["tab"],"programs":["git"],`, 1)},
 		{"duplicate-name-source", strings.Replace(definitionJSON, `"title":`, `"name":"other","title":`, 1)},
 		{"missing-hint", strings.Replace(definitionJSON, `"readOnlyHint":true,`, ``, 1)},
 		{"null-hint", strings.Replace(definitionJSON, `"readOnlyHint":true`, `"readOnlyHint":null`, 1)},
@@ -116,7 +158,7 @@ func TestLoadRejectsInvalidOrAmbiguousDefinitions(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			writeCapability(t, root, "example/read", tc.definition, "input => ({text:input.text})")
+			writeCapability(t, root, "example/read", tc.definition, "async input => ({text:input.text})")
 			if _, err := Load(root, nil); err == nil {
 				t.Fatal("invalid capability was published")
 			}
@@ -124,7 +166,7 @@ func TestLoadRejectsInvalidOrAmbiguousDefinitions(t *testing.T) {
 	}
 	t.Run("missing-script", func(t *testing.T) {
 		root := t.TempDir()
-		writeCapability(t, root, "example/read", definitionJSON, "input => ({text:input.text})")
+		writeCapability(t, root, "example/read", definitionJSON, "async input => ({text:input.text})")
 		if err := os.Remove(filepath.Join(root, "example", "read.js")); err != nil {
 			t.Fatal(err)
 		}
@@ -134,15 +176,15 @@ func TestLoadRejectsInvalidOrAmbiguousDefinitions(t *testing.T) {
 	})
 	t.Run("path-collision", func(t *testing.T) {
 		root := t.TempDir()
-		writeCapability(t, root, "a.b/read", definitionJSON, "input => ({text:input.text})")
-		writeCapability(t, root, "a/b.read", definitionJSON, "input => ({text:input.text})")
+		writeCapability(t, root, "a.b/read", definitionJSON, "async input => ({text:input.text})")
+		writeCapability(t, root, "a/b.read", definitionJSON, "async input => ({text:input.text})")
 		if _, err := Load(root, nil); err == nil {
 			t.Fatal("two file paths registered the same name")
 		}
 	})
 	t.Run("root-tool-has-no-namespace", func(t *testing.T) {
 		root := t.TempDir()
-		writeCapability(t, root, "browser_action", definitionJSON, "input => ({text:input.text})")
+		writeCapability(t, root, "browser_action", definitionJSON, "async input => ({text:input.text})")
 		if _, err := Load(root, nil); err == nil {
 			t.Fatal("a capability can overwrite an unnamespaced built-in tool")
 		}
@@ -166,147 +208,106 @@ func TestCallRejectsWrongParametersOrTargetBeforeExecution(t *testing.T) {
 		{"no-instance", "", browser.Tab{ID: "tab", URL: "https://example.test"}, map[string]any{"text": "yes"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, b := registryFixture(t)
+			r, b, runner := registryFixture(t)
 			b.tabs = []browser.Tab{tc.tab}
 			if _, err := r.Call(context.Background(), "example.echo", tc.instance, "tab", tc.args); err == nil {
 				t.Fatal("call unexpectedly succeeded")
 			}
-			if len(b.actions) != 0 {
-				t.Fatal("rejected call reached page execution")
+			if len(runner.calls) != 0 {
+				t.Fatal("rejected call reached runner execution")
 			}
 		})
 	}
 }
 
 func TestCallValidatesOutputAndDoesNotReplay(t *testing.T) {
-	r, b := registryFixture(t)
-	b.act = func(context.Context, browser.Action) (browser.ActionResult, error) {
-		return browser.ActionResult{Success: true, Value: map[string]any{"text": 9}}, nil
+	r, _, runner := registryFixture(t)
+	runner.run = func(_ context.Context, req RunRequest) (RunResult, error) {
+		_, err := req.ValidateOutput(map[string]any{"text": 9})
+		return RunResult{Status: "error", Error: err.Error()}, nil
 	}
 	if _, err := r.Call(context.Background(), "example.echo", "profile", "tab", map[string]any{"text": "hi"}); err == nil {
 		t.Fatal("invalid output was returned")
 	}
-	if len(b.actions) != 1 {
+	if len(runner.calls) != 1 {
 		t.Fatal("output failure replayed execution")
 	}
-	b.actions = nil
-	b.act = func(context.Context, browser.Action) (browser.ActionResult, error) {
-		return browser.ActionResult{}, errors.New("lost response")
+	runner.calls = nil
+	runner.run = func(context.Context, RunRequest) (RunResult, error) {
+		return RunResult{}, errors.New("lost response")
 	}
-	if _, err := r.Call(context.Background(), "example.echo", "profile", "tab", map[string]any{"text": "hi"}); err == nil || len(b.actions) != 1 {
+	if _, err := r.Call(context.Background(), "example.echo", "profile", "tab", map[string]any{"text": "hi"}); err == nil || len(runner.calls) != 1 {
 		t.Fatal("unknown side-effect outcome was retried")
 	}
 }
 
-func TestCallCancellationReachesExistingBrowserExecution(t *testing.T) {
-	r, b := registryFixture(t)
+func TestCallCancellationReachesRunner(t *testing.T) {
+	r, b, runner := registryFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := r.Call(ctx, "example.echo", "profile", "tab", map[string]any{"text": "hi"}); !errors.Is(err, context.Canceled) || b.tabCalls != 0 {
 		t.Fatal("canceled admission touched browser")
 	}
-	b.act = func(ctx context.Context, _ browser.Action) (browser.ActionResult, error) {
+	runner.run = func(ctx context.Context, _ RunRequest) (RunResult, error) {
 		<-ctx.Done()
-		return browser.ActionResult{}, ctx.Err()
+		return RunResult{}, ctx.Err()
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := r.Call(ctx, "example.echo", "profile", "tab", map[string]any{"text": "hi"}); !errors.Is(err, context.DeadlineExceeded) || len(b.actions) != 1 {
+	if _, err := r.Call(ctx, "example.echo", "profile", "tab", map[string]any{"text": "hi"}); !errors.Is(err, context.DeadlineExceeded) || len(runner.calls) != 1 {
 		t.Fatal("deadline did not propagate without replay")
-	}
-}
-
-func TestActualJavaScriptWrapperKeepsArgumentsAsDataAndChecksNavigation(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("Node is used only to verify the actual emitted page expression")
-	}
-	r, b := registryFixture(t)
-	origin := "https://example.test"
-	target := b.tabs[0].URL
-	href := target
-	b.act = func(ctx context.Context, action browser.Action) (browser.ActionResult, error) {
-		payload, _ := json.Marshal(map[string]any{"script": action.Script, "origin": origin, "href": href})
-		// This is an isolated JS VM, not a real browser, page, account, or service.
-		cmd := exec.CommandContext(ctx, node, "--input-type=module", "-e", `import vm from 'node:vm';
-let data='';for await(const chunk of process.stdin)data+=chunk;
-const p=JSON.parse(data), sandbox={location:{origin:p.origin,href:p.href},pwned:false};
-try { const value=await vm.runInNewContext(p.script,sandbox); process.stdout.write(JSON.stringify({value,pwned:sandbox.pwned})); }
-catch { process.stdout.write(JSON.stringify({error:true,pwned:sandbox.pwned})); }`)
-		cmd.Stdin = bytes.NewReader(payload)
-		data, err := cmd.Output()
-		if err != nil {
-			return browser.ActionResult{}, err
-		}
-		var response struct {
-			Value map[string]any `json:"value"`
-			Error bool           `json:"error"`
-			Pwned bool           `json:"pwned"`
-		}
-		if err := json.Unmarshal(data, &response); err != nil {
-			return browser.ActionResult{}, err
-		}
-		if response.Pwned {
-			t.Fatal("input escaped the argument value or script ran after navigation")
-		}
-		if response.Error {
-			return browser.ActionResult{}, errors.New("page origin guard rejected execution")
-		}
-		return browser.ActionResult{Success: true, Value: response.Value}, nil
-	}
-	text := `"); globalThis.pwned=true; //   </script>`
-	output, err := r.Call(context.Background(), "example.echo", "profile", "tab", map[string]any{"text": text})
-	if err != nil || output["text"] != text {
-		t.Fatal("literal JSON input did not survive actual page-expression execution:", err)
-	}
-	output, err = r.CallBound(context.Background(), "example.echo", "profile", target, map[string]any{"text": text})
-	if err != nil || output["text"] != text {
-		t.Fatal("the fixed target failed at its exact URL:", err)
-	}
-	// The tab list still points at the allowed URL, but navigation completes
-	// before evaluation. The page guard must stop the trusted script itself.
-	e := r.entries["example.echo"]
-	e.script = "async function(input) { globalThis.pwned=true; return {text:input.text}; }"
-	r.entries["example.echo"] = e
-	href = origin + "/another-page"
-	if _, err := r.CallBound(context.Background(), "example.echo", "profile", target, map[string]any{"text": "hi"}); err == nil {
-		t.Fatal("navigation race executed the bound capability on another page at the same origin")
-	}
-	origin = "https://evil.test"
-	if _, err := r.Call(context.Background(), "example.echo", "profile", "tab", map[string]any{"text": "hi"}); err == nil {
-		t.Fatal("navigation race executed the capability on another origin")
 	}
 }
 
 func TestDefaultPortOriginsUseTheBrowserSerialization(t *testing.T) {
 	root := t.TempDir()
-	writeCapability(t, root, "example/read", strings.ReplaceAll(definitionJSON, "https://example.test", "https://EXAMPLE.test:443/"), "input => ({text:input.text})")
+	writeCapability(t, root, "example/read", strings.ReplaceAll(definitionJSON, "https://example.test", "https://EXAMPLE.test:443/"), "async input => ({text:input.text})")
 	r, err := Load(root, nil)
 	if err != nil || r.List()[0].Origins[0] != "https://example.test" {
 		t.Fatal("origin is incompatible with location.origin serialization:", err)
 	}
 }
 
-func TestShippedDeepSeekCapabilitiesLoadAndDeclareTheirActualEffects(t *testing.T) {
-	r, err := Load(filepath.Join("..", "..", "capabilities"), nil)
+func TestUnifiedWorkflowScopesLoadAndValidate(t *testing.T) {
+	root := t.TempDir()
+	writeCapability(t, root, "demo/export", workflowDefinitionJSON, "async (input, { browser, fs }) => ({ saved: input.id })")
+	writeCapability(t, root, "demo/read", definitionJSON, "async (input, { tab }) => ({ text: input.text })")
+	writeCapability(t, root, "demo/start", `{
+		"title": "Trigger action",
+		"description": "Mutating tab action",
+		"scopes": ["tab"],
+		"origins": ["https://example.test"],
+		"inputSchema": {"type":"object","properties":{"prompt":{"type":"string"}},"required":["prompt"],"additionalProperties":false},
+		"outputSchema": {"type":"object","properties":{"started":{"type":"boolean"}},"required":["started"],"additionalProperties":false},
+		"annotations": {"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":true}
+	}`, "async () => ({ started: true })")
+
+	r, err := Load(root, nil)
 	if err != nil {
-		t.Fatal("the shipped capability files do not satisfy the production loader:", err)
+		t.Fatal("unified workflow fixtures failed production loader:", err)
 	}
-	wanted := map[string]bool{"deepseek.start": false, "deepseek.read": true, "deepseek.stop": false}
+	wanted := map[string]bool{
+		"demo.export": false,
+		"demo.read":   true,
+		"demo.start":  false,
+	}
 	for _, d := range r.List() {
 		readOnly, ok := wanted[d.Name]
 		if !ok {
 			continue
 		}
-		if d.Annotations.ReadOnlyHint != readOnly || len(d.Origins) != 1 || d.Origins[0] != "https://chat.deepseek.com" {
-			t.Fatal("shipped tool has an unexpected effect or target declaration:", d.Name)
+		if d.Annotations.ReadOnlyHint != readOnly || len(d.Scopes) == 0 {
+			t.Fatalf("workflow %s has unexpected hints or scopes: %+v", d.Name, d)
 		}
-		if d.Name == "deepseek.start" && d.Annotations.IdempotentHint {
-			t.Fatal("sending a prompt must not be advertised as safe to replay")
+		if d.Name == "demo.start" && d.Annotations.IdempotentHint {
+			t.Fatal("mutating action must not be advertised as safe to replay")
+		}
+		if d.Name == "demo.export" && (!d.HasScope("browser") || !d.HasScope("fs.write")) {
+			t.Fatalf("demo.export must declare browser and fs.write scopes: %+v", d.Scopes)
 		}
 		delete(wanted, d.Name)
 	}
 	if len(wanted) != 0 {
-		t.Fatal("missing shipped DeepSeek capabilities")
+		t.Fatalf("missing fixture workflows: %+v", wanted)
 	}
 }

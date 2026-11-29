@@ -28,8 +28,9 @@ import (
 )
 
 type Config struct {
-	TunnelID string
-	APIKey   string
+	TunnelID  string
+	APIKey    string
+	Authorize transport.RemoteAuthorizer
 }
 
 func Run(ctx context.Context, server *mcp.Server, cfg Config) error {
@@ -52,7 +53,7 @@ func run(ctx context.Context, server *mcp.Server, cfg Config, controlPlaneURL st
 		return err
 	}
 	token := hex.EncodeToString(secret)
-	httpServer, err := transport.NewHTTP(server, transport.HTTPConfig{Listen: "127.0.0.1:0", BearerToken: token, InternalToken: true, Wire: "openai"})
+	httpServer, err := transport.NewHTTP(server, transport.HTTPConfig{Listen: "127.0.0.1:0", BearerToken: token, InternalToken: true, Wire: "openai", Authorize: cfg.Authorize})
 	if err != nil {
 		return err
 	}

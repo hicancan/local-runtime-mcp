@@ -345,14 +345,12 @@ func tunnelCmd(ctx context.Context, args []string, stdout, stderr io.Writer, exe
 
 func grantCmd(ctx context.Context, args []string, stdout, stderr io.Writer, configPath string) error {
 	if len(args) < 2 || args[0] != "remote" {
-		return errors.New("grant requires: lrmcp grant remote <openai|http> [--read-only] [--tool NAME]")
+		return errors.New("grant requires: lrmcp grant remote CALLER_ID [--mode full|read_only|workflows] [--tool NAME]")
 	}
 	target := args[1]
-	if target != "openai" && target != "http" {
-		return fmt.Errorf("unknown remote target %q; choose openai or http", target)
-	}
 	flags := flagSet("lrmcp grant remote", stderr)
-	readOnly := flags.Bool("read-only", false, "restrict this remote wire to read-only tools only")
+	mode := flags.String("mode", "", "caller policy: full, read_only, or workflows")
+	readOnly := flags.Bool("read-only", false, "restrict this caller to read-only tools")
 	var tools stringList
 	flags.Var(&tools, "tool", "allowlisted tool name (repeatable; empty allows all non-excluded tools)")
 	localFlags := addLocalFlags(flags)
@@ -368,7 +366,16 @@ func grantCmd(ctx context.Context, args []string, stdout, stderr io.Writer, conf
 	if err != nil {
 		return err
 	}
-	grant := config.RemoteGrant{ReadOnly: *readOnly, Tools: tools}
+	grant := config.RemoteGrant{Mode: *mode, ReadOnly: *readOnly, Tools: tools}
+	grant.Mode = grant.EffectiveMode()
+	switch grant.Mode {
+	case "full", "read_only", "workflows":
+	default:
+		return fmt.Errorf("invalid caller access mode %q", grant.Mode)
+	}
+	if grant.Mode == "full" && (grant.ReadOnly || len(grant.Tools) != 0) {
+		return errors.New("full access does not accept --read-only or --tool")
+	}
 	slices.Sort(grant.Tools)
 	grant.Tools = slices.Compact(grant.Tools)
 
@@ -376,7 +383,7 @@ func grantCmd(ctx context.Context, args []string, stdout, stderr io.Writer, conf
 		var resp struct {
 			RemoteGrants config.RemoteGrants `json:"remote_grants"`
 		}
-		err := transport.AdminRequest(ctx, cfg.Local.Listen, cfg.Local.Token, http.MethodPost, "/admin/remote-grants", map[string]any{
+		err := transport.AdminRequest(ctx, cfg.Local.Listen, cfg.Local.Token, http.MethodPost, "/admin/remote-callers/policy", map[string]any{
 			"target": target,
 			"grant":  grant,
 		}, &resp)
@@ -390,11 +397,12 @@ func grantCmd(ctx context.Context, args []string, stdout, stderr io.Writer, conf
 	if err != nil {
 		return err
 	}
-	if target == "openai" {
-		stored.Grants.Remote.OpenAI = grant
-	} else {
-		stored.Grants.Remote.HTTP = grant
+	idx := slices.IndexFunc(stored.Grants.Remote.Callers, func(c config.RemoteCaller) bool { return c.ID == target })
+	if idx < 0 {
+		return fmt.Errorf("unknown remote caller %q", target)
 	}
+	grant.ExpiresAt = stored.Grants.Remote.Callers[idx].ExpiresAt
+	stored.Grants.Remote.Callers[idx].RemoteGrant = grant
 	if _, err := config.Save(configPath, stored); err != nil {
 		return err
 	}
@@ -513,6 +521,9 @@ func setupLocal(args []string, stdout, stderr io.Writer, configPath string) erro
 		return err
 	}
 	stored.Local = cfg.Local
+	if _, err := os.Lstat(configPath); errors.Is(err, os.ErrNotExist) {
+		stored.Workflows.Directory = config.DefaultWorkflowDirectory
+	}
 	resolvedConfig, err := config.Save(configPath, stored)
 	if err != nil {
 		return err
@@ -622,7 +633,8 @@ func setupOAuth(args []string, stdout, stderr io.Writer, configPath string) erro
 		if len(redirects) == 0 {
 			return errors.New("setup oauth requires --redirect-uri; use --show to view an existing client")
 		}
-		if index < 0 {
+		newClient := index < 0
+		if newClient {
 			value, err := secret()
 			if err != nil {
 				return err
@@ -654,6 +666,11 @@ func setupOAuth(args []string, stdout, stderr io.Writer, configPath string) erro
 		validation.Issuer = "https://" + cfg.HTTP.PublicHost
 		if _, err := oauth.New(validation); err != nil {
 			return err
+		}
+		if newClient {
+			cfg.Grants.Remote.RegisterRemoteBinding(strings.ToLower(client.ID), client.ID, config.RemoteGrant{Mode: "workflows"}, config.RemoteBinding{
+				Kind: config.RemoteOAuth, Channel: cfg.RemoteChannel(), Subject: client.ID,
+			})
 		}
 		if _, err := config.Save(configPath, cfg); err != nil {
 			return err
@@ -737,13 +754,14 @@ Usage:
   lrmcp tunnel up <openai|cloudflare|http> [--ttl 2h]
   lrmcp tunnel down <openai|cloudflare|http|all>
   lrmcp tunnel status
-  lrmcp grant remote <openai|http> [--read-only] [--tool NAME]
+  lrmcp grant remote CALLER_ID [--mode full|read_only|workflows] [--tool NAME]
   lrmcp ui [--no-open]                               Open local Sovereign Activity & Audit Studio
-  lrmcp audit list [--limit N]                       List audited sessions
+  lrmcp audit list [--limit N] [--agent ID] [--assignee ID] [--parent ID] [--status ST]  List audited sessions/tasks
   lrmcp audit events [--session ID] [--compact]      List recorded tool calls & notes
   lrmcp audit show <event_id>                        Inspect one full audit event by ID
   lrmcp audit search <query> [--compact] [--limit N] FTS5 full-text search across audit history
   lrmcp audit tail [--agent ID] [--session ID]       Stream live events in real time
+  lrmcp audit wait [--session ID] [--agent ID] [--assignee ID] [--until ST] [--timeout 0s]  Zero-poll wait for session transition
   lrmcp audit export [--session ID] [--output FILE]  Export audit stream as JSONL
   lrmcp audit delete [--agent ID] [--session ID] [--vacuum]  Purge audit timelines and orphan blobs
   lrmcp setup browser [flags]
@@ -752,8 +770,8 @@ Usage:
   lrmcp setup client --show --id NAME
   lrmcp setup oauth --client-name gemini --redirect-uri URI [flags]
   lrmcp setup oauth --show [--client-name NAME]
-  lrmcp setup remote-token --id NAME [--read-only] [--tool NAME]
-  lrmcp setup remote-token --show --id NAME
+  lrmcp setup remote-token --id NAME [--full|--read-only] [--tool NAME]
+  lrmcp setup remote-token --rotate --id NAME
   lrmcp version
   lrmcp help
 
@@ -766,7 +784,7 @@ Unified architecture:
   bidirectional browser extension bridge (127.0.0.1:9315). All local MCP clients
   attach concurrently as stateless thin proxies; closing any IDE never stops the
   daemon. Remote wires (openai, cloudflare, http) plug and unplug live without
-  restarting the daemon and obey per-wire grants.remote boundaries.
+  restarting the daemon. Caller bindings and policies live in grants.remote.
 
 Project: https://github.com/hicancan/local-runtime-mcp
 License: GNU AGPL v3.0 only

@@ -161,12 +161,15 @@ type Snapshot struct {
 }
 
 type ScreenshotOptions struct {
-	TabID    string `json:"tab_id"`
-	FullPage bool   `json:"full_page,omitempty"`
-	ClipX    int    `json:"clip_x,omitempty"`
-	ClipY    int    `json:"clip_y,omitempty"`
-	ClipW    int    `json:"clip_width,omitempty"`
-	ClipH    int    `json:"clip_height,omitempty"`
+	TabID    string   `json:"tab_id"`
+	FullPage bool     `json:"full_page,omitempty"`
+	ClipX    float64  `json:"clip_x,omitempty"`
+	ClipY    float64  `json:"clip_y,omitempty"`
+	ClipW    float64  `json:"clip_width,omitempty"`
+	ClipH    float64  `json:"clip_height,omitempty"`
+	Scale    float64  `json:"scale,omitempty"`
+	Locator  *Locator `json:"locator,omitempty"`
+	Padding  float64  `json:"padding,omitempty"`
 }
 
 type ScreenshotInfo struct {
@@ -1158,6 +1161,7 @@ func (b *Bridge) RawCDP(ctx context.Context, browserID, tabID, method string, pa
 		return nil, errors.New("CDP method is required")
 	}
 	var cl *cdpClient
+	var ts *tabSession
 	var sessionID string
 	var err error
 	if tabID != "" {
@@ -1166,7 +1170,7 @@ func (b *Bridge) RawCDP(ctx context.Context, browserID, tabID, method string, pa
 		if err != nil {
 			return nil, err
 		}
-		ts, err := cl.ensureAttached(ctx, targetID)
+		ts, err = cl.ensureAttached(ctx, targetID)
 		if err != nil {
 			return nil, err
 		}
@@ -1180,6 +1184,13 @@ func (b *Bridge) RawCDP(ctx context.Context, browserID, tabID, method string, pa
 	var out any
 	if err := cl.Send(ctx, sessionID, method, params, &out); err != nil {
 		return nil, err
+	}
+	if ts != nil && method == "Emulation.setFocusEmulationEnabled" && params != nil {
+		if enabled, ok := params["enabled"].(bool); ok {
+			ts.mu.Lock()
+			ts.bgFocusOn = enabled
+			ts.mu.Unlock()
+		}
 	}
 	return out, nil
 }

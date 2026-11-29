@@ -36,6 +36,19 @@ type TextReadResult struct {
 	SHA256    string `json:"sha256,omitempty"`
 }
 
+type BytesReadResult struct {
+	Path     string `json:"path"`
+	Data     []byte `json:"-"`
+	Size     int64  `json:"size"`
+	MIMEType string `json:"mime_type,omitempty"`
+	SHA256   string `json:"sha256,omitempty"`
+}
+
+type ReadBytesOptions struct {
+	MaxBytes   int  `json:"max_bytes,omitempty"`
+	WithSHA256 bool `json:"with_sha256,omitempty"`
+}
+
 type TextWriteResult struct {
 	Path    string `json:"path"`
 	Bytes   int    `json:"bytes"`

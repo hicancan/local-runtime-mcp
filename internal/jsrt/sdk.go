@@ -3,6 +3,7 @@ package jsrt
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/dop251/goja"
 	"github.com/dop251/goja/parser"
 	"github.com/hicancan/local-runtime-mcp/internal/browser"
+	"github.com/hicancan/local-runtime-mcp/internal/capability"
 	"github.com/hicancan/local-runtime-mcp/internal/computer"
 	"github.com/hicancan/local-runtime-mcp/internal/filesystem"
 	runtimeimage "github.com/hicancan/local-runtime-mcp/internal/image"
@@ -21,12 +23,33 @@ import (
 )
 
 func (v *sessionVM) installGlobals() {
-	_ = v.vm.Set("proc", v.buildProcSDK())
-	_ = v.vm.Set("fs", v.buildFSSDK())
-	_ = v.vm.Set("browser", v.buildBrowserSDK())
-	_ = v.vm.Set("desktop", v.buildDesktopSDK())
-	_ = v.vm.Set("img", v.buildImageSDK())
-	_ = v.vm.Set("caps", v.buildCapsSDK())
+	if v.policy == nil {
+		_ = v.vm.Set("proc", v.buildProcSDK())
+		_ = v.vm.Set("fs", v.buildFSSDK())
+		_ = v.vm.Set("browser", v.buildBrowserSDK())
+		_ = v.vm.Set("desktop", v.buildDesktopSDK())
+		_ = v.vm.Set("img", v.buildImageSDK())
+		_ = v.vm.Set("workflows", v.buildWorkflowsSDK())
+	} else {
+		if v.policy.has("proc") {
+			_ = v.vm.Set("proc", v.buildProcSDK())
+		}
+		if v.policy.has("fs.write") || v.policy.has("fs.read") {
+			_ = v.vm.Set("fs", v.buildFSSDK())
+		}
+		if v.policy.has("browser") {
+			_ = v.vm.Set("browser", v.buildBrowserSDK())
+		}
+		if v.policy.has("desktop") {
+			_ = v.vm.Set("desktop", v.buildDesktopSDK())
+		}
+		if v.policy.has("img") {
+			_ = v.vm.Set("img", v.buildImageSDK())
+		}
+		if v.policy.has("workflows") {
+			_ = v.vm.Set("workflows", v.buildWorkflowsSDK())
+		}
+	}
 
 	printFn := v.vm.ToValue(func(call goja.FunctionCall) goja.Value {
 		if cell := v.currentCell(); cell != nil {
@@ -137,7 +160,9 @@ func (v *sessionVM) installGlobals() {
 	_ = v.vm.Set("print", printFn)
 	_ = v.vm.Set("write", writeFn)
 	_ = v.vm.Set("console", consoleObj)
-	_ = v.vm.Set("emitImage", emitImageFn)
+	if v.policy == nil || v.policy.has("img") {
+		_ = v.vm.Set("emitImage", emitImageFn)
+	}
 	_ = v.vm.Set("sleep", sleepFn)
 	_ = v.vm.Set("help", helpFn)
 	v.installWebGlobals()
@@ -149,7 +174,10 @@ func (v *sessionVM) isReadOnly() bool {
 }
 
 func (v *sessionVM) currentSessionID() string {
-	if cell := v.currentCell(); cell != nil {
+	if v.policy != nil {
+		return v.sessionID
+	}
+	if cell := v.currentCell(); cell != nil && cell.sessionID != "" {
 		return cell.sessionID
 	}
 	return v.sessionID
@@ -158,14 +186,17 @@ func (v *sessionVM) currentSessionID() string {
 func (v *sessionVM) buildProcSDK() goja.Value {
 	obj := v.vm.NewObject()
 	_ = obj.Set("run", func(call goja.FunctionCall) goja.Value {
-		if v.isReadOnly() {
+		if v.isReadOnly() && !v.policy.has("proc") {
 			return v.rejected(errors.New("read-only grant forbids process execution"))
 		}
 		if v.deps.Process == nil {
 			return v.rejected(errors.New("process manager unavailable"))
 		}
-		opts, target, err := parseProcRunArgs(call)
+		opts, target, usedShell, err := parseProcRunArgs(call)
 		if err != nil {
+			return v.rejected(err)
+		}
+		if err := v.policy.allowsProgram(opts.Program, usedShell); err != nil {
 			return v.rejected(err)
 		}
 		return v.spawnAsync("proc.run", target, func(ctx context.Context) (any, error) {
@@ -233,10 +264,10 @@ func (v *sessionVM) buildProcSDK() goja.Value {
 	return obj
 }
 
-func parseProcRunArgs(call goja.FunctionCall) (runtimeprocess.Options, string, error) {
+func parseProcRunArgs(call goja.FunctionCall) (runtimeprocess.Options, string, bool, error) {
 	const sig = `proc.run(program, args?, { cwd?, env?, stdin?, keep_stdin_open?, timeout_seconds?, max_output_bytes?, max_output_tokens?, yield_time_ms?, io_mode?, columns?, rows? }) or proc.run({ cmd, shell?, cwd?, env?, ... })`
 	if len(call.Arguments) == 0 {
-		return runtimeprocess.Options{}, "", errors.New("proc.run requires a program string or options object; signature: " + sig)
+		return runtimeprocess.Options{}, "", false, errors.New("proc.run requires a program string or options object; signature: " + sig)
 	}
 	var opts runtimeprocess.Options
 	var cmdStr, shellName string
@@ -244,12 +275,12 @@ func parseProcRunArgs(call goja.FunctionCall) (runtimeprocess.Options, string, e
 
 	if prog, ok := call.Arguments[0].Export().(string); ok {
 		if err := rejectExtraArgs(call, 3, sig); err != nil {
-			return runtimeprocess.Options{}, "", err
+			return runtimeprocess.Options{}, "", false, err
 		}
 		opts.Program = prog
 		if len(call.Arguments) > 1 && !goja.IsUndefined(call.Arguments[1]) && !goja.IsNull(call.Arguments[1]) {
 			if err := decodeStrictSlice(call.Arguments[1], &opts.Args, "args", sig); err != nil {
-				return runtimeprocess.Options{}, "", err
+				return runtimeprocess.Options{}, "", false, err
 			}
 		}
 		if len(call.Arguments) > 2 && !goja.IsUndefined(call.Arguments[2]) && !goja.IsNull(call.Arguments[2]) {
@@ -270,7 +301,7 @@ func parseProcRunArgs(call goja.FunctionCall) (runtimeprocess.Options, string, e
 				Rows            int               `json:"rows"`
 			}
 			if err := decodeStrictObj(call.Arguments[2], &extra, sig); err != nil {
-				return runtimeprocess.Options{}, "", err
+				return runtimeprocess.Options{}, "", false, err
 			}
 			opts.Directory = firstNonEmpty(extra.Directory, extra.Cwd, extra.Workdir)
 			if len(extra.Environment) > 0 {
@@ -290,7 +321,7 @@ func parseProcRunArgs(call goja.FunctionCall) (runtimeprocess.Options, string, e
 		}
 	} else {
 		if err := rejectExtraArgs(call, 1, sig); err != nil {
-			return runtimeprocess.Options{}, "", err
+			return runtimeprocess.Options{}, "", false, err
 		}
 		var raw struct {
 			Program         string            `json:"program"`
@@ -313,7 +344,7 @@ func parseProcRunArgs(call goja.FunctionCall) (runtimeprocess.Options, string, e
 			Rows            int               `json:"rows"`
 		}
 		if err := decodeStrictObj(call.Arguments[0], &raw, sig); err != nil {
-			return runtimeprocess.Options{}, "", err
+			return runtimeprocess.Options{}, "", false, err
 		}
 		opts.Program = raw.Program
 		opts.Args = raw.Args
@@ -336,7 +367,9 @@ func parseProcRunArgs(call goja.FunctionCall) (runtimeprocess.Options, string, e
 		opts.Rows = raw.Rows
 	}
 
+	usedShell := false
 	if opts.Program == "" && cmdStr != "" {
+		usedShell = true
 		sh := strings.ToLower(strings.TrimSpace(shellName))
 		if sh == "" {
 			if runtime.GOOS == "windows" {
@@ -362,11 +395,11 @@ func parseProcRunArgs(call goja.FunctionCall) (runtimeprocess.Options, string, e
 			opts.Program = "bash"
 			opts.Args = []string{"-lc", cmdStr}
 		default:
-			return runtimeprocess.Options{}, "", fmt.Errorf("unsupported shell %q; expected pwsh, powershell, cmd, bash, or sh", shellName)
+			return runtimeprocess.Options{}, "", true, fmt.Errorf("unsupported shell %q; expected pwsh, powershell, cmd, bash, or sh", shellName)
 		}
 	}
 	if opts.Program == "" {
-		return runtimeprocess.Options{}, "", errors.New("proc.run requires program or cmd")
+		return runtimeprocess.Options{}, "", false, errors.New("proc.run requires program or cmd")
 	}
 	if opts.MaxOutputBytes == 0 && maxTokens > 0 {
 		opts.MaxOutputBytes = max(1024, min(16<<20, maxTokens*4))
@@ -377,7 +410,7 @@ func parseProcRunArgs(call goja.FunctionCall) (runtimeprocess.Options, string, e
 	} else if len(opts.Args) > 0 {
 		target = clipStr(opts.Program+" "+strings.Join(opts.Args, " "), 80)
 	}
-	return opts, target, nil
+	return opts, target, usedShell, nil
 }
 
 func (v *sessionVM) buildFSSDK() goja.Value {
@@ -435,7 +468,7 @@ func (v *sessionVM) buildFSSDK() goja.Value {
 		})
 	})
 	_ = obj.Set("read", func(call goja.FunctionCall) goja.Value {
-		const sig = `fs.read(path, { start_line?, end_line?, line_count?, max_bytes?, with_sha256? }?)`
+		const sig = `fs.read(path, { start_line?, end_line?, line_count?, max_bytes?, with_sha256?, encoding?: "utf8"|"bytes"|"base64" }?)`
 		if err := rejectExtraArgs(call, 2, sig); err != nil {
 			return v.rejectedOp("fs.read", "", err)
 		}
@@ -444,106 +477,160 @@ func (v *sessionVM) buildFSSDK() goja.Value {
 			return v.rejectedOp("fs.read", "", err)
 		}
 		var raw struct {
-			StartLine  int  `json:"start_line"`
-			EndLine    int  `json:"end_line"`
-			LineCount  int  `json:"line_count"`
-			MaxBytes   int  `json:"max_bytes"`
-			WithSHA256 bool `json:"with_sha256"`
+			StartLine  int    `json:"start_line"`
+			EndLine    int    `json:"end_line"`
+			LineCount  int    `json:"line_count"`
+			MaxBytes   int    `json:"max_bytes"`
+			WithSHA256 bool   `json:"with_sha256"`
+			Encoding   string `json:"encoding"`
 		}
 		if len(call.Arguments) > 1 {
 			if err := decodeStrictObj(call.Arguments[1], &raw, sig); err != nil {
 				return v.rejectedOp("fs.read", path, err)
 			}
 		}
-		if raw.StartLine < 0 || raw.EndLine < 0 || raw.LineCount < 0 {
-			return v.rejectedOp("fs.read", path, errors.New("start_line, end_line, and line_count must be >= 0; signature: "+sig))
-		}
-		if raw.EndLine > 0 && raw.LineCount > 0 {
-			return v.rejectedOp("fs.read", path, errors.New("pass either end_line or line_count, not both; signature: "+sig))
-		}
-		opts := filesystem.ReadTextOptions{
-			StartLine:  raw.StartLine,
-			LineCount:  raw.LineCount,
-			MaxBytes:   raw.MaxBytes,
-			WithSHA256: raw.WithSHA256,
-		}
-		if raw.EndLine > 0 {
-			start := raw.StartLine
-			if start == 0 {
-				start = 1
+		enc := strings.ToLower(strings.TrimSpace(raw.Encoding))
+		switch enc {
+		case "", "utf8", "utf-8", "text":
+			if raw.StartLine < 0 || raw.EndLine < 0 || raw.LineCount < 0 {
+				return v.rejectedOp("fs.read", path, errors.New("start_line, end_line, and line_count must be >= 0; signature: "+sig))
 			}
-			if raw.EndLine < start {
-				return v.rejectedOp("fs.read", path, fmt.Errorf("end_line (%d) must be >= start_line (%d); signature: %s", raw.EndLine, start, sig))
+			if raw.EndLine > 0 && raw.LineCount > 0 {
+				return v.rejectedOp("fs.read", path, errors.New("pass either end_line or line_count, not both; signature: "+sig))
 			}
-			opts.StartLine = start
-			opts.LineCount = raw.EndLine - start + 1
+			opts := filesystem.ReadTextOptions{
+				StartLine:  raw.StartLine,
+				LineCount:  raw.LineCount,
+				MaxBytes:   raw.MaxBytes,
+				WithSHA256: raw.WithSHA256,
+			}
+			if raw.EndLine > 0 {
+				start := raw.StartLine
+				if start == 0 {
+					start = 1
+				}
+				if raw.EndLine < start {
+					return v.rejectedOp("fs.read", path, fmt.Errorf("end_line (%d) must be >= start_line (%d); signature: %s", raw.EndLine, start, sig))
+				}
+				opts.StartLine = start
+				opts.LineCount = raw.EndLine - start + 1
+			}
+			return v.spawnAsync("fs.read", path, func(ctx context.Context) (any, error) {
+				res, err := filesystem.ReadTextContext(ctx, path, opts)
+				return toPlain(res), err
+			})
+		case "bytes", "base64":
+			if raw.StartLine > 0 || raw.EndLine > 0 || raw.LineCount > 0 {
+				return v.rejectedOp("fs.read", path, errors.New("binary fs.read cannot be combined with line range options"))
+			}
+			opts := filesystem.ReadBytesOptions{
+				MaxBytes:   raw.MaxBytes,
+				WithSHA256: raw.WithSHA256,
+			}
+			return v.spawnAsync("fs.read", path, func(ctx context.Context) (any, error) {
+				return filesystem.ReadBytesContext(ctx, path, opts)
+			}, func(val any) goja.Value {
+				res := val.(filesystem.BytesReadResult)
+				o := v.vm.NewObject()
+				_ = o.Set("path", res.Path)
+				_ = o.Set("size", res.Size)
+				if res.MIMEType != "" {
+					_ = o.Set("mime_type", res.MIMEType)
+				}
+				if res.SHA256 != "" {
+					_ = o.Set("sha256", res.SHA256)
+				}
+				if enc == "base64" {
+					_ = o.Set("base64", base64.StdEncoding.EncodeToString(res.Data))
+				} else {
+					ab := v.vm.NewArrayBuffer(res.Data)
+					ctor, ok := goja.AssertConstructor(v.vm.Get("Uint8Array"))
+					if ok {
+						if u8, err := ctor(nil, v.vm.ToValue(ab)); err == nil {
+							_ = o.Set("bytes", u8)
+						} else {
+							_ = o.Set("bytes", ab)
+						}
+					} else {
+						_ = o.Set("bytes", ab)
+					}
+				}
+				return o
+			})
+		default:
+			return v.rejectedOp("fs.read", path, fmt.Errorf("unsupported encoding %q; expected utf8, bytes, or base64", raw.Encoding))
 		}
-		return v.spawnAsync("fs.read", path, func(ctx context.Context) (any, error) {
-			res, err := filesystem.ReadTextContext(ctx, path, opts)
-			return toPlain(res), err
-		})
 	})
-	_ = obj.Set("write", func(call goja.FunctionCall) goja.Value {
-		const sig = `fs.write(path, content, { mode?: "create"|"replace", expected_sha256?, create_parents? }?)`
-		if v.isReadOnly() {
-			return v.rejected(errors.New("read-only grant forbids fs.write"))
-		}
-		if v.deps.Filesystem == nil {
-			return v.rejected(errors.New("filesystem service unavailable"))
-		}
-		if err := rejectExtraArgs(call, 3, sig); err != nil {
-			return v.rejected(err)
-		}
-		path, err := requireNonEmptyStringArg(call, 0, "path", sig)
-		if err != nil {
-			return v.rejected(err)
-		}
-		content, err := requireStringArg(call, 1, "content", sig)
-		if err != nil {
-			return v.rejected(err)
-		}
-		opts := filesystem.WriteTextOptions{Mode: "create"}
-		if len(call.Arguments) > 2 {
-			if err := decodeStrictObj(call.Arguments[2], &opts, sig); err != nil {
+	if v.policy == nil || v.policy.has("fs.write") {
+		_ = obj.Set("write", func(call goja.FunctionCall) goja.Value {
+			const sig = `fs.write(path, content | Uint8Array | ArrayBuffer | { base64 } | imageResult, { mode?: "create"|"replace"|"overwrite", expected_sha256?, create_parents? }?)`
+			if v.isReadOnly() {
+				return v.rejected(errors.New("read-only grant forbids fs.write"))
+			}
+			if v.deps.Filesystem == nil {
+				return v.rejected(errors.New("filesystem service unavailable"))
+			}
+			if err := rejectExtraArgs(call, 3, sig); err != nil {
 				return v.rejected(err)
 			}
-		}
-		return v.spawnAsync("fs.write", path, func(ctx context.Context) (any, error) {
-			res, err := v.deps.Filesystem.WriteText(ctx, path, content, opts)
-			return toPlain(res), err
+			path, err := requireNonEmptyStringArg(call, 0, "path", sig)
+			if err != nil {
+				return v.rejected(err)
+			}
+			if len(call.Arguments) < 2 || goja.IsUndefined(call.Arguments[1]) || goja.IsNull(call.Arguments[1]) {
+				return v.rejected(errors.New("fs.write requires content; signature: " + sig))
+			}
+			textContent, binBytes, isBinary, err := extractWritePayload(v.vm, call.Arguments[1], sig)
+			if err != nil {
+				return v.rejected(err)
+			}
+			opts := filesystem.WriteTextOptions{Mode: "create"}
+			if len(call.Arguments) > 2 {
+				if err := decodeStrictObj(call.Arguments[2], &opts, sig); err != nil {
+					return v.rejected(err)
+				}
+			}
+			return v.spawnAsync("fs.write", path, func(ctx context.Context) (any, error) {
+				if isBinary {
+					res, err := v.deps.Filesystem.WriteBytes(ctx, path, binBytes, opts)
+					return toPlain(res), err
+				}
+				res, err := v.deps.Filesystem.WriteText(ctx, path, textContent, opts)
+				return toPlain(res), err
+			})
 		})
-	})
-	_ = obj.Set("patch", func(call goja.FunctionCall) goja.Value {
-		const sig = `fs.patch(path, [{ before?, old, new, after? }], expected_sha256)`
-		if v.isReadOnly() {
-			return v.rejected(errors.New("read-only grant forbids fs.patch"))
-		}
-		if v.deps.Filesystem == nil {
-			return v.rejected(errors.New("filesystem service unavailable"))
-		}
-		if err := rejectExtraArgs(call, 3, sig); err != nil {
-			return v.rejected(err)
-		}
-		path, err := requireNonEmptyStringArg(call, 0, "path", sig)
-		if err != nil {
-			return v.rejected(err)
-		}
-		if len(call.Arguments) < 2 {
-			return v.rejected(errors.New("fs.patch requires hunks; signature: " + sig))
-		}
-		var hunks []filesystem.TextPatchHunk
-		if err := decodeStrictSlice(call.Arguments[1], &hunks, "hunks", sig); err != nil {
-			return v.rejected(err)
-		}
-		sha, err := requireNonEmptyStringArg(call, 2, "expected_sha256", sig)
-		if err != nil {
-			return v.rejected(err)
-		}
-		return v.spawnAsync("fs.patch", path, func(ctx context.Context) (any, error) {
-			res, err := v.deps.Filesystem.PatchText(ctx, path, filesystem.PatchTextOptions{Hunks: hunks, ExpectedSHA256: sha})
-			return toPlain(res), err
+		_ = obj.Set("patch", func(call goja.FunctionCall) goja.Value {
+			const sig = `fs.patch(path, [{ before?, old, new, after? }], expected_sha256)`
+			if v.isReadOnly() {
+				return v.rejected(errors.New("read-only grant forbids fs.patch"))
+			}
+			if v.deps.Filesystem == nil {
+				return v.rejected(errors.New("filesystem service unavailable"))
+			}
+			if err := rejectExtraArgs(call, 3, sig); err != nil {
+				return v.rejected(err)
+			}
+			path, err := requireNonEmptyStringArg(call, 0, "path", sig)
+			if err != nil {
+				return v.rejected(err)
+			}
+			if len(call.Arguments) < 2 {
+				return v.rejected(errors.New("fs.patch requires hunks; signature: " + sig))
+			}
+			var hunks []filesystem.TextPatchHunk
+			if err := decodeStrictSlice(call.Arguments[1], &hunks, "hunks", sig); err != nil {
+				return v.rejected(err)
+			}
+			sha, err := requireNonEmptyStringArg(call, 2, "expected_sha256", sig)
+			if err != nil {
+				return v.rejected(err)
+			}
+			return v.spawnAsync("fs.patch", path, func(ctx context.Context) (any, error) {
+				res, err := v.deps.Filesystem.PatchText(ctx, path, filesystem.PatchTextOptions{Hunks: hunks, ExpectedSHA256: sha})
+				return toPlain(res), err
+			})
 		})
-	})
+	}
 	_ = obj.Set("search", func(call goja.FunctionCall) goja.Value {
 		const sig = `fs.search(path, query, { regex?, case_sensitive?, include_hidden?, max_results? }?)`
 		if err := rejectExtraArgs(call, 3, sig); err != nil {
@@ -647,6 +734,15 @@ func (v *sessionVM) buildBrowserSDK() goja.Value {
 			if err != nil {
 				return nil, err
 			}
+			if v.policy != nil && len(v.policy.origins) > 0 {
+				filtered := make([]browser.Tab, 0, len(tabs))
+				for _, t := range tabs {
+					if orig, oErr := capability.OriginOf(t.URL); oErr == nil && v.policy.allowsOrigin(orig) {
+						filtered = append(filtered, t)
+					}
+				}
+				tabs = filtered
+			}
 			return tabs, nil
 		}, func(raw any) goja.Value {
 			tabs := raw.([]browser.Tab)
@@ -659,7 +755,7 @@ func (v *sessionVM) buildBrowserSDK() goja.Value {
 	})
 	_ = obj.Set("open", func(call goja.FunctionCall) goja.Value {
 		const sig = `browser.open(url, { browser_id?, active?, control_id?, session_name?, group? }?)`
-		if v.isReadOnly() {
+		if v.isReadOnly() && !v.policy.has("browser") {
 			return v.rejected(errors.New("read-only grant forbids browser.open"))
 		}
 		if b == nil {
@@ -670,6 +766,9 @@ func (v *sessionVM) buildBrowserSDK() goja.Value {
 		}
 		urlStr, err := requireNonEmptyStringArg(call, 0, "url", sig)
 		if err != nil {
+			return v.rejected(err)
+		}
+		if err := v.policy.allowsURL(urlStr); err != nil {
 			return v.rejected(err)
 		}
 		var opts struct {
@@ -838,7 +937,11 @@ func (v *sessionVM) makeTabHandle(tab browser.Tab) goja.Value {
 
 	_ = obj.Set("goto", func(call goja.FunctionCall) goja.Value {
 		const sig = `tab.goto(url)`
-		if v.isReadOnly() {
+		if v.policy != nil {
+			if v.policy.has("tab") && (v.policy.targetURL != "" || v.policy.readOnly) {
+				return v.rejected(errors.New("bound tab capability forbids tab.goto"))
+			}
+		} else if v.isReadOnly() {
 			return v.rejected(errors.New("read-only grant forbids tab.goto"))
 		}
 		if err := rejectExtraArgs(call, 1, sig); err != nil {
@@ -846,6 +949,9 @@ func (v *sessionVM) makeTabHandle(tab browser.Tab) goja.Value {
 		}
 		u, err := requireNonEmptyStringArg(call, 0, "url", sig)
 		if err != nil {
+			return v.rejected(err)
+		}
+		if err := v.policy.allowsURL(u); err != nil {
 			return v.rejected(err)
 		}
 		return v.spawnAsync("tab.goto", clipStr(u, 90), func(ctx context.Context) (any, error) {
@@ -926,16 +1032,46 @@ func (v *sessionVM) makeTabHandle(tab browser.Tab) goja.Value {
 		})
 	})
 	_ = obj.Set("screenshot", func(call goja.FunctionCall) goja.Value {
-		const sig = `tab.screenshot({ full_page?, clip_x?, clip_y?, clip_width?, clip_height? }?)`
+		const sig = `tab.screenshot({ full_page?, clip_x?, clip_y?, clip_width?, clip_height?, scale?, locator?, padding? }?)`
 		if err := rejectExtraArgs(call, 1, sig); err != nil {
 			return v.rejected(err)
 		}
 		opts := browser.ScreenshotOptions{TabID: tabID}
 		if len(call.Arguments) > 0 && !goja.IsUndefined(call.Arguments[0]) && !goja.IsNull(call.Arguments[0]) {
-			if err := decodeStrictObj(call.Arguments[0], &opts, sig); err != nil {
+			var raw struct {
+				FullPage bool            `json:"full_page"`
+				ClipX    float64         `json:"clip_x"`
+				ClipY    float64         `json:"clip_y"`
+				ClipW    float64         `json:"clip_width"`
+				ClipH    float64         `json:"clip_height"`
+				Scale    float64         `json:"scale"`
+				Padding  float64         `json:"padding"`
+				Locator  json.RawMessage `json:"locator"`
+			}
+			if err := decodeStrictObj(call.Arguments[0], &raw, sig); err != nil {
 				return v.rejected(err)
 			}
-			opts.TabID = tabID
+			opts.FullPage = raw.FullPage
+			opts.ClipX = raw.ClipX
+			opts.ClipY = raw.ClipY
+			opts.ClipW = raw.ClipW
+			opts.ClipH = raw.ClipH
+			opts.Scale = raw.Scale
+			opts.Padding = raw.Padding
+			if len(raw.Locator) > 0 && string(raw.Locator) != "null" {
+				var css string
+				if json.Unmarshal(raw.Locator, &css) == nil {
+					opts.Locator = &browser.Locator{CSS: css}
+				} else {
+					var loc browser.Locator
+					dec := json.NewDecoder(bytes.NewReader(raw.Locator))
+					dec.DisallowUnknownFields()
+					if err := dec.Decode(&loc); err != nil {
+						return v.rejected(fmt.Errorf("invalid screenshot locator: %w; signature: %s", err, sig))
+					}
+					opts.Locator = &loc
+				}
+			}
 		}
 		return v.spawnAsync("tab.screenshot", clipStr(label, 64), func(ctx context.Context) (any, error) {
 			data, info, err := b.Screenshot(ctx, opts)
@@ -949,12 +1085,15 @@ func (v *sessionVM) makeTabHandle(tab browser.Tab) goja.Value {
 		})
 	})
 	_ = obj.Set("eval", func(call goja.FunctionCall) goja.Value {
-		if v.isReadOnly() {
+		if v.isReadOnly() && v.policy == nil {
 			return v.rejected(errors.New("read-only grant forbids tab.eval"))
 		}
 		script, label, isFn, err := buildTabEvalScript(call)
 		if err != nil {
 			return v.rejected(err)
+		}
+		if v.policy != nil {
+			script = v.policy.guardPageEval(script)
 		}
 		return v.spawnAsync("tab.eval", label, func(ctx context.Context) (any, error) {
 			res, err := b.Act(ctx, browser.Action{TabID: tabID, Kind: "evaluate", Script: script})
@@ -1500,6 +1639,38 @@ func (v *sessionVM) makeLocatorHandle(tabID string, loc browser.Locator) goja.Va
 		}
 		return v.makeLocatorHandle(tabID, next)
 	})
+	_ = obj.Set("screenshot", func(call goja.FunctionCall) goja.Value {
+		const sig = `locator.screenshot({ scale?, padding? }?)`
+		if err := rejectExtraArgs(call, 1, sig); err != nil {
+			return v.rejected(err)
+		}
+		var raw struct {
+			Scale   float64 `json:"scale"`
+			Padding float64 `json:"padding"`
+		}
+		if len(call.Arguments) > 0 && !goja.IsUndefined(call.Arguments[0]) && !goja.IsNull(call.Arguments[0]) {
+			if err := decodeStrictObj(call.Arguments[0], &raw, sig); err != nil {
+				return v.rejected(err)
+			}
+		}
+		locCopy := loc
+		opts := browser.ScreenshotOptions{
+			TabID:   tabID,
+			Locator: &locCopy,
+			Scale:   raw.Scale,
+			Padding: raw.Padding,
+		}
+		return v.spawnAsync("locator.screenshot", formatLocatorTarget(loc), func(ctx context.Context) (any, error) {
+			data, info, err := v.deps.Browser.Screenshot(ctx, opts)
+			if err != nil {
+				return nil, err
+			}
+			m := toPlainMap(info)
+			m["__image_bytes"] = data
+			m["bytes"] = len(data)
+			return m, nil
+		})
+	})
 	return obj
 }
 
@@ -1671,29 +1842,28 @@ func (v *sessionVM) buildImageSDK() goja.Value {
 	return obj
 }
 
-func (v *sessionVM) buildCapsSDK() goja.Value {
+func (v *sessionVM) buildWorkflowsSDK() goja.Value {
 	obj := v.vm.NewObject()
 	reg := v.deps.Capabilities
 	_ = obj.Set("list", func(call goja.FunctionCall) goja.Value {
-		const sig = `caps.list()`
+		const sig = `workflows.list()`
 		if err := rejectExtraArgs(call, 0, sig); err != nil {
 			return v.rejected(err)
 		}
-		return v.spawnAsync("caps.list", "", func(_ context.Context) (any, error) {
+		return v.spawnAsync("workflows.list", "", func(_ context.Context) (any, error) {
 			if reg == nil {
 				return []any{}, nil
 			}
-			defs := reg.List()
 			if v.deps.LocalApps {
-				defs = append(defs, reg.AppDefinitions()...)
+				return toPlain(reg.AllDefinitions()), nil
 			}
-			return toPlain(defs), nil
+			return toPlain(reg.List()), nil
 		})
 	})
 	_ = obj.Set("call", func(call goja.FunctionCall) goja.Value {
-		const sig = `caps.call(name, args?, browser_id?, tab_id?)`
+		const sig = `workflows.call(name, args?, browser_id?, tab_id?)`
 		if reg == nil {
-			return v.rejected(errors.New("capabilities registry unavailable"))
+			return v.rejected(errors.New("workflows registry unavailable"))
 		}
 		if err := rejectExtraArgs(call, 4, sig); err != nil {
 			return v.rejected(err)
@@ -1716,33 +1886,137 @@ func (v *sessionVM) buildCapsSDK() goja.Value {
 		if err != nil {
 			return v.rejected(err)
 		}
+		return v.spawnAsync("workflows.call", name, func(ctx context.Context) (any, error) {
+			res, err := reg.Invoke(ctx, capability.CallOptions{
+				Name:           name,
+				Input:          args,
+				BrowserID:      browserID,
+				TabID:          tabID,
+				SessionID:      v.currentSessionID(),
+				ReadOnly:       v.isReadOnly(),
+				AllowLocalOnly: v.deps.LocalApps,
+				Runner:         v.engine,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if res.Status != "done" {
+				if res.Error != "" {
+					return nil, errors.New(res.Error)
+				}
+				return nil, errors.New("workflow did not complete synchronously")
+			}
+			return res.Value, nil
+		})
+	})
+	_ = obj.Set("save", func(call goja.FunctionCall) goja.Value {
+		const sig = `workflows.save(name, definition, script, commit_message?)`
+		if reg == nil {
+			return v.rejected(errors.New("workflows registry unavailable"))
+		}
+		if v.policy != nil {
+			return v.rejected(errors.New("scoped workflows cannot modify workflow definitions"))
+		}
 		if v.isReadOnly() {
-			allowed := false
-			for _, d := range reg.List() {
-				if d.Name == name && d.Annotations.ReadOnlyHint && !d.Annotations.DestructiveHint {
-					allowed = true
-				}
-			}
-			if !allowed && v.deps.LocalApps {
-				for _, d := range reg.AppDefinitions() {
-					if d.Name == name && d.Annotations.ReadOnlyHint && !d.Annotations.DestructiveHint {
-						allowed = true
-					}
-				}
-			}
-			if !allowed {
-				return v.rejected(fmt.Errorf("read-only grant forbids capability %q", name))
+			return v.rejected(errors.New("read-only grant forbids workflows.save"))
+		}
+		if err := rejectExtraArgs(call, 4, sig); err != nil {
+			return v.rejected(err)
+		}
+		name, err := requireNonEmptyStringArg(call, 0, "name", sig)
+		if err != nil {
+			return v.rejected(err)
+		}
+		if len(call.Arguments) < 2 || goja.IsUndefined(call.Arguments[1]) || goja.IsNull(call.Arguments[1]) {
+			return v.rejected(fmt.Errorf("missing required definition object; signature: %s", sig))
+		}
+		var defJSON []byte
+		if rawStr, ok := call.Arguments[1].Export().(string); ok {
+			defJSON = []byte(rawStr)
+		} else {
+			defJSON, err = json.Marshal(call.Arguments[1].Export())
+			if err != nil {
+				return v.rejected(fmt.Errorf("definition must be a JSON object: %w", err))
 			}
 		}
-		return v.spawnAsync("caps.call", name, func(ctx context.Context) (any, error) {
-			if v.deps.LocalApps {
-				for _, d := range reg.AppDefinitions() {
-					if d.Name == name {
-						return reg.CallApp(ctx, name, args)
-					}
-				}
+		script, err := requireNonEmptyStringArg(call, 2, "script", sig)
+		if err != nil {
+			return v.rejected(err)
+		}
+		msg, err := optionalStringArg(call, 3, "commit_message", sig)
+		if err != nil {
+			return v.rejected(err)
+		}
+		return v.spawnAsync("workflows.save", name, func(_ context.Context) (any, error) {
+			saved, err := reg.Save(name, defJSON, script, msg)
+			if err != nil {
+				return nil, err
 			}
-			return reg.Call(ctx, name, browserID, tabID, args)
+			return map[string]any{
+				"name":            saved.Definition.Name,
+				"scopes":          saved.Definition.Scopes,
+				"disabled":        saved.Definition.Disabled,
+				"definition_path": saved.DefPath,
+				"script_path":     saved.ScriptPath,
+			}, nil
+		})
+	})
+	_ = obj.Set("setEnabled", func(call goja.FunctionCall) goja.Value {
+		const sig = `workflows.setEnabled(name, enabled)`
+		if reg == nil {
+			return v.rejected(errors.New("workflows registry unavailable"))
+		}
+		if v.policy != nil {
+			return v.rejected(errors.New("scoped workflows cannot modify workflow definitions"))
+		}
+		if v.isReadOnly() {
+			return v.rejected(errors.New("read-only grant forbids workflows.setEnabled"))
+		}
+		if err := rejectExtraArgs(call, 2, sig); err != nil {
+			return v.rejected(err)
+		}
+		name, err := requireNonEmptyStringArg(call, 0, "name", sig)
+		if err != nil {
+			return v.rejected(err)
+		}
+		if len(call.Arguments) < 2 {
+			return v.rejected(fmt.Errorf("missing required boolean argument enabled; signature: %s", sig))
+		}
+		enabled, ok := call.Arguments[1].Export().(bool)
+		if !ok {
+			return v.rejected(fmt.Errorf("enabled must be boolean; signature: %s", sig))
+		}
+		return v.spawnAsync("workflows.setEnabled", name, func(_ context.Context) (any, error) {
+			saved, err := reg.SetEnabled(name, enabled)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"name": saved.Definition.Name, "disabled": saved.Definition.Disabled}, nil
+		})
+	})
+	_ = obj.Set("delete", func(call goja.FunctionCall) goja.Value {
+		const sig = `workflows.delete(name)`
+		if reg == nil {
+			return v.rejected(errors.New("workflows registry unavailable"))
+		}
+		if v.policy != nil {
+			return v.rejected(errors.New("scoped workflows cannot modify workflow definitions"))
+		}
+		if v.isReadOnly() {
+			return v.rejected(errors.New("read-only grant forbids workflows.delete"))
+		}
+		if err := rejectExtraArgs(call, 1, sig); err != nil {
+			return v.rejected(err)
+		}
+		name, err := requireNonEmptyStringArg(call, 0, "name", sig)
+		if err != nil {
+			return v.rejected(err)
+		}
+		return v.spawnAsync("workflows.delete", name, func(_ context.Context) (any, error) {
+			if err := reg.Delete(name); err != nil {
+				return nil, err
+			}
+			return map[string]any{"deleted": true, "name": name}, nil
 		})
 	})
 	return obj
@@ -2001,4 +2275,55 @@ func serializeTabEvalArg(arg goja.Value, idx int) (string, error) {
 		return "", fmt.Errorf("tab.eval: argument %d is not JSON-serializable (%v)", idx, err)
 	}
 	return string(b), nil
+}
+
+func extractWritePayload(vm *goja.Runtime, val goja.Value, sig string) (text string, bin []byte, isBinary bool, err error) {
+	exp := val.Export()
+	switch x := exp.(type) {
+	case string:
+		return x, nil, false, nil
+	case []byte:
+		return "", append([]byte(nil), x...), true, nil
+	case goja.ArrayBuffer:
+		return "", append([]byte(nil), x.Bytes()...), true, nil
+	}
+	obj := val.ToObject(vm)
+	if obj == nil {
+		return "", nil, false, fmt.Errorf("fs.write content must be a string, Uint8Array, ArrayBuffer, { base64 }, or image result; signature: %s", sig)
+	}
+	// Image result returned by tab.screenshot() / desktop.state() / img.read().
+	if raw := obj.Get("__image_bytes"); raw != nil && !goja.IsUndefined(raw) && !goja.IsNull(raw) {
+		if data, ok := raw.Export().([]byte); ok {
+			return "", append([]byte(nil), data...), true, nil
+		}
+	}
+	// TypedArray / DataView (e.g. Uint8Array, subarray).
+	if bufVal := obj.Get("buffer"); bufVal != nil && !goja.IsUndefined(bufVal) && !goja.IsNull(bufVal) {
+		if ab, ok := bufVal.Export().(goja.ArrayBuffer); ok {
+			all := ab.Bytes()
+			off := 0
+			length := len(all)
+			if ov := obj.Get("byteOffset"); ov != nil && !goja.IsUndefined(ov) {
+				off = int(ov.ToInteger())
+			}
+			if lv := obj.Get("byteLength"); lv != nil && !goja.IsUndefined(lv) {
+				length = int(lv.ToInteger())
+			}
+			if off < 0 || length < 0 || off+length > len(all) {
+				return "", nil, false, errors.New("fs.write received out-of-bounds typed array buffer")
+			}
+			return "", append([]byte(nil), all[off:off+length]...), true, nil
+		}
+	}
+	// Explicit base64 envelope: { base64: "..." }.
+	if b64Val := obj.Get("base64"); b64Val != nil && !goja.IsUndefined(b64Val) && !goja.IsNull(b64Val) {
+		if s, ok := b64Val.Export().(string); ok {
+			decoded, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(s))
+			if decErr != nil {
+				return "", nil, false, fmt.Errorf("fs.write invalid base64 content: %w", decErr)
+			}
+			return "", decoded, true, nil
+		}
+	}
+	return "", nil, false, fmt.Errorf("fs.write content must be a string, Uint8Array, ArrayBuffer, { base64 }, or image result; signature: %s", sig)
 }

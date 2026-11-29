@@ -305,25 +305,10 @@ func newLocalHTTP(host *runtimehost.Host, cfg *config.Config, admin, studio http
 }
 
 func publicHTTPConfig(cfg *config.Config) (transport.HTTPConfig, error) {
-	tokens := make([]transport.RemoteTokenAuth, 0, len(cfg.Grants.Remote.Tokens))
-	for _, rt := range cfg.Grants.Remote.Tokens {
-		tokens = append(tokens, transport.RemoteTokenAuth{
-			ID:       rt.ID,
-			Token:    rt.Token,
-			ReadOnly: rt.ReadOnly,
-			Tools:    append([]string(nil), rt.Tools...),
-		})
-	}
-	wire := "http"
-	if cfg.Cloudflare.TunnelToken != "" && cfg.HTTP.PublicHost != "" {
-		wire = "cloudflare"
-	}
 	result := transport.HTTPConfig{
-		Listen:       cfg.HTTP.Listen,
-		BearerToken:  cfg.HTTP.BearerToken,
-		PublicHost:   cfg.HTTP.PublicHost,
-		RemoteTokens: tokens,
-		Wire:         wire,
+		Listen:     cfg.HTTP.Listen,
+		PublicHost: cfg.HTTP.PublicHost,
+		Wire:       cfg.RemoteChannel(),
 	}
 	switch cfg.HTTP.Auth {
 	case "", "bearer":

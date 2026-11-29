@@ -2,6 +2,7 @@ package audit
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -70,7 +71,7 @@ func TestSQLiteWALStoreRedactionFTS5BlobsAndLiveStream(t *testing.T) {
 		t.Fatalf("blob mismatch: %v %x", err, gotBlob)
 	}
 
-	// Record a progress note (agent_report).
+	// Record a session progress note.
 	note, err := store.RecordNote(NoteInput{
 		SessionID: sid,
 		AgentID:   "astra-1-mooc",
@@ -341,5 +342,122 @@ func TestDeleteAgentAndSessionPurgesEventsFTSBlobsAndNotifies(t *testing.T) {
 	})
 	if hits, err := store.Search("must-not-resurrect", 10); err != nil || len(hits) != 0 {
 		t.Fatalf("deleted in-flight event resurrected in FTS: %+v err=%v", hits, err)
+	}
+}
+
+func TestTaskChannelAndWaitSession(t *testing.T) {
+	store, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	// 1. Delegate a task with parent_id, assignee, prompt, and initial queued status.
+	evStart, err := store.RecordNote(NoteInput{
+		SessionID: "task-abc12",
+		AgentID:   "claude-wsl",
+		Wire:      "local",
+		Title:     "Generate lecture diagrams",
+		Message:   "Delegated to cloud worker",
+		Status:    "queued",
+		ParentID:  "local:task-parent",
+		Assignee:  "chatgpt",
+		Prompt:    "Render 6 architecture diagrams into D:/out",
+		Artifacts: []string{"D:/out/spec.md"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := store.GetSession("task-abc12")
+	if err != nil || sess.ParentID != "local:task-parent" || sess.Assignee != "chatgpt" || !strings.Contains(sess.Prompt, "Render 6") || sess.LastEventID != evStart.ID {
+		t.Fatalf("unexpected delegated session: %+v err=%v", sess, err)
+	}
+
+	// 2. Zero-poll wait on assignee wakes up immediately when peer transitions to waiting (asks question).
+	waitDone := make(chan WaitSessionResult, 1)
+	go func() {
+		res, err := store.WaitSession(context.Background(), WaitSessionRequest{
+			Assignee:     "chatgpt",
+			AfterEventID: evStart.ID,
+			Timeout:      3 * time.Second,
+		})
+		if err != nil {
+			t.Errorf("WaitSession failed: %v", err)
+		}
+		waitDone <- res
+	}()
+
+	time.Sleep(40 * time.Millisecond)
+	evAsk, err := store.RecordNote(NoteInput{
+		SessionID: "task-abc12",
+		AgentID:   "chatgpt",
+		Wire:      "cloudflare",
+		Status:    "waiting",
+		Message:   "Should I split into two batches of 5 images?",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case res := <-waitDone:
+		if !res.Matched || res.Reason != "status" || res.Session == nil || res.Session.Status != "waiting" || res.LastEventID != evAsk.ID {
+			t.Fatalf("unexpected waiting wakeup: %+v", res)
+		}
+		if !strings.Contains(res.Session.ResultJSON, "two batches") {
+			t.Fatalf("question missing from result_json: %q", res.Session.ResultJSON)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("WaitSession did not wake up on waiting status")
+	}
+
+	// 3. Lost-wakeup check: peer completes BEFORE caller calls WaitSession with AfterEventID=evAsk.ID.
+	evDone, err := store.RecordNote(NoteInput{
+		SessionID: "task-abc12",
+		AgentID:   "chatgpt",
+		Wire:      "cloudflare",
+		Status:    "done",
+		Message:   "All 6 diagrams rendered",
+		Artifacts: []string{"D:/out/fig1.png", "D:/out/fig2.png"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resImmediate, err := store.WaitSession(context.Background(), WaitSessionRequest{
+		SessionID:    "task-abc12",
+		AfterEventID: evAsk.ID,
+		Timeout:      2 * time.Second,
+	})
+	if err != nil || !resImmediate.Matched || resImmediate.Session.Status != "done" || resImmediate.LastEventID != evDone.ID || !strings.Contains(resImmediate.Session.ResultJSON, "fig2.png") {
+		t.Fatalf("lost-wakeup check failed: %+v err=%v", resImmediate, err)
+	}
+
+	// 4. Error increase wakeup triggers even while status is active/working.
+	evErrWait := make(chan WaitSessionResult, 1)
+	go func() {
+		res, _ := store.WaitSession(context.Background(), WaitSessionRequest{
+			AgentID:         "worker-err",
+			Until:           []string{"done"},
+			OnErrorIncrease: true,
+			Timeout:         3 * time.Second,
+		})
+		evErrWait <- res
+	}()
+	time.Sleep(40 * time.Millisecond)
+	errEv, errSid := store.StartTool(StartToolInput{SessionID: "cloudflare:err-1", AgentID: "worker-err", Wire: "cloudflare", ToolName: "run"})
+	store.FinishTool(errEv, errSid, FinishToolInput{Status: "error", ErrorText: "boom"})
+	select {
+	case res := <-evErrWait:
+		if !res.Matched || (res.Reason != "error_increase" && res.Reason != "status") || res.Session == nil || res.Session.ErrorCount < 1 {
+			t.Fatalf("unexpected error increase wakeup: %+v", res)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("WaitSession did not wake on error increase")
+	}
+
+	// 5. Filtered session listing by parent_id and assignee.
+	children, err := store.ListSessionsFiltered(SessionFilter{ParentID: "local:task-parent", Assignee: "chatgpt"})
+	if err != nil || len(children) != 1 || children[0].ID != "task-abc12" {
+		t.Fatalf("ListSessionsFiltered = %+v err=%v", children, err)
 	}
 }

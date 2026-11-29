@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hicancan/local-runtime-mcp/internal/audit"
@@ -82,18 +83,34 @@ func newStudio(
 				Tunnels:        st.Tunnels,
 				RemoteGrants:   st.RemoteGrants,
 				WebGrants:      host.WebGrants(),
+				Access:         host.AccessSnapshot(),
 				AuditStats:     st.Audit,
 			}
 		},
-		TunnelUp:        ingress.Up,
-		TunnelDown:      ingress.Down,
-		SetRemoteGrant:  host.SetRemoteGrant,
-		StopDesktop:     host.StopDesktop,
-		Proposals:       host.Proposals,
-		ApproveProposal: host.ApproveProposal,
-		RejectProposal:  host.RejectProposal,
-		KickSession:     kickSession,
-		ConnectBrowser:  host.ConnectBrowser,
+		AccessSnapshot:        host.AccessSnapshot,
+		SetAccess:             host.SetAccess,
+		AddRemoteCaller:       host.AddRemoteCaller,
+		AddRemoteBinding:      host.AddRemoteBinding,
+		RemoveRemoteAccess:    host.RemoveRemoteAccess,
+		AddWebSite:            host.AddWebSite,
+		RemoveWebSite:         host.RemoveWebSite,
+		RemoveClient:          host.RemoveClient,
+		DisconnectAllExternal: host.DisconnectAllExternal,
+		ManageWorkflows:       host.ManageWorkflows,
+		InspectWorkflow:       host.InspectWorkflow,
+		SaveWorkflow:          host.SaveWorkflow,
+		ToggleWorkflow:        host.ToggleWorkflow,
+		DeleteWorkflow:        host.DeleteWorkflow,
+		WorkflowDiff:          host.WorkflowDiff,
+		RollbackWorkflow:      host.RollbackWorkflow,
+		CommitWorkflow:        host.CommitWorkflow,
+		ResolveWorkflowPath:   host.ResolveWorkflowPath,
+		ImportWorkflows:       host.ImportWorkflowsFromGit,
+		WorkflowRemoteStatus:  host.WorkflowRemoteStatus,
+		SyncWorkflowRemote:    host.SyncWorkflowRemote,
+		StopDesktop:           host.StopDesktop,
+		KickSession:           kickSession,
+		ConnectBrowser:        host.ConnectBrowser,
 	})
 }
 
@@ -126,12 +143,57 @@ func newAdminHandler(
 
 	mux.HandleFunc("GET /admin/audit/sessions", func(w http.ResponseWriter, r *http.Request) {
 		limit := adminIntQuery(r, "limit", 100, 1, 500)
-		sessions, err := host.Audit().ListSessions(limit)
+		sessions, err := host.Audit().ListSessionsFiltered(audit.SessionFilter{
+			AgentID:  r.URL.Query().Get("agent_id"),
+			Assignee: r.URL.Query().Get("assignee"),
+			ParentID: r.URL.Query().Get("parent_id"),
+			Status:   r.URL.Query().Get("status"),
+			Limit:    limit,
+		})
 		if err != nil {
 			writeAdminError(w, http.StatusInternalServerError, "audit_error", err.Error())
 			return
 		}
 		writeAdminJSON(w, http.StatusOK, map[string]any{"sessions": sessions})
+	})
+
+	mux.HandleFunc("GET /admin/audit/wait", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		var until []string
+		if rawUntil := strings.TrimSpace(q.Get("until")); rawUntil != "" {
+			for _, part := range strings.Split(rawUntil, ",") {
+				if v := strings.TrimSpace(part); v != "" {
+					until = append(until, v)
+				}
+			}
+		}
+		var afterID int64
+		if rawAfter := strings.TrimSpace(q.Get("after_event_id")); rawAfter != "" {
+			if n, err := strconv.ParseInt(rawAfter, 10, 64); err == nil && n > 0 {
+				afterID = n
+			}
+		}
+		var timeout time.Duration
+		if rawMS := strings.TrimSpace(q.Get("timeout_ms")); rawMS != "" {
+			if n, err := strconv.ParseInt(rawMS, 10, 64); err == nil && n > 0 {
+				timeout = time.Duration(n) * time.Millisecond
+			}
+		}
+		res, err := host.Audit().WaitSession(r.Context(), audit.WaitSessionRequest{
+			SessionID:       q.Get("session_id"),
+			AgentID:         q.Get("agent_id"),
+			Assignee:        q.Get("assignee"),
+			ParentID:        q.Get("parent_id"),
+			Until:           until,
+			AfterEventID:    afterID,
+			OnErrorIncrease: adminBoolQuery(r, "on_error_increase"),
+			Timeout:         timeout,
+		})
+		if err != nil && !errors.Is(err, context.Canceled) {
+			writeAdminError(w, http.StatusBadRequest, "audit_wait_failed", err.Error())
+			return
+		}
+		writeAdminJSON(w, http.StatusOK, res)
 	})
 
 	mux.HandleFunc("GET /admin/audit/events", func(w http.ResponseWriter, r *http.Request) {
@@ -260,13 +322,13 @@ func newAdminHandler(
 		writeAdminJSON(w, http.StatusOK, map[string]any{"tunnels": tunnels})
 	})
 
-	mux.HandleFunc("POST /admin/remote-grants", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /admin/remote-callers/policy", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Target string             `json:"target"`
 			Grant  config.RemoteGrant `json:"grant"`
 		}
 		if err := decodeAdminJSON(w, r, &req); err != nil || req.Target == "" {
-			writeAdminError(w, http.StatusBadRequest, "invalid_request", "Provide target (openai or http) and grant.")
+			writeAdminError(w, http.StatusBadRequest, "invalid_request", "Provide a caller ID and policy.")
 			return
 		}
 		updated, err := host.SetRemoteGrant(req.Target, req.Grant)

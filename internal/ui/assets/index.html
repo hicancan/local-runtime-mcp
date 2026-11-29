@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>lrmcp — Activity Studio</title>
+  <title>lrmcp — Studio</title>
   <link rel="icon" type="image/svg+xml" href="/ui/favicon.svg">
   <link rel="stylesheet" href="/ui/style.css">
 </head>
@@ -23,27 +23,27 @@
       </header>
 
       <div class="search-wrap">
-        <input id="searchInput" type="search" autocomplete="off" spellcheck="false" placeholder="搜索命令、页面、笔记…">
+        <input id="searchInput" type="search" autocomplete="off" spellcheck="false" placeholder="搜索命令、网页、脚本或 Agent…">
       </div>
 
       <nav class="nav-list">
-        <button class="nav-item active" data-view="all" type="button">
-          <span class="nav-icon">◎</span>
-          <span data-i18n="navAll">实时全景</span>
-          <span id="totalEventsBadge" class="badge muted">0</span>
-        </button>
-        <button class="nav-item" data-view="proposals" type="button">
+        <button class="nav-item" data-view="workflows" type="button">
           <span class="nav-icon">✦</span>
-          <span data-i18n="navProposals">提案审批</span>
-          <span id="proposalsBadge" class="badge warn hidden">0</span>
+          <span data-i18n="navWorkflows">工作流</span>
+          <span id="workflowsBadge" class="badge muted">0</span>
         </button>
-        <button class="nav-item" data-view="wires" type="button">
+        <button class="nav-item" data-view="access" type="button">
           <span class="nav-icon">☍</span>
-          <span data-i18n="navWires">网线与授权</span>
-          <span id="wiresBadge" class="badge muted">0</span>
+          <span data-i18n="navAccess">外部接入</span>
+          <span id="accessBadge" class="badge muted">0</span>
+        </button>
+        <button class="nav-item" data-view="settings" type="button">
+          <span class="nav-icon" aria-hidden="true">⚙</span>
+          <span data-i18n="navSettings">基础设置</span>
         </button>
       </nav>
 
+      <div class="sidebar-divider" data-i18n="agentsHeading">Agents</div>
       <div id="sessionGroups" class="session-groups"></div>
 
       <footer class="sidebar-footer">
@@ -55,13 +55,11 @@
     <main class="workspace">
       <header class="topbar">
         <div class="topbar-title">
-          <h1 id="viewTitle">实时全景</h1>
+          <h1 id="viewTitle">lrmcp</h1>
           <div id="viewMeta" class="topbar-meta"></div>
         </div>
-        <div class="topbar-actions">
+        <div id="topbarActions" class="topbar-actions">
           <button id="refreshBtn" class="btn ghost" type="button" data-i18n="refresh">刷新</button>
-          <a id="exportBtn" class="btn ghost" href="/ui/api/export" download data-i18n="exportJSONL">导出 JSONL</a>
-          <button id="kickBtn" class="btn danger-ghost hidden" type="button" data-i18n="kickSession">断开会话</button>
         </div>
       </header>
 

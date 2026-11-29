@@ -2,7 +2,7 @@
 
 # Local Runtime MCP (`lrmcp`)
 
-**一枚单文件常驻守护进程，让本地与云端 MCP 客户端通过 4 个正交原语和有状态并发 JS 编排引擎，统一掌控你的本机进程、原子文件、完整 Chrome DevTools（原生根级 CDP + 进程级 `Tracing.start`）与 Windows 原生桌面。**
+**一枚单文件常驻守护进程，通过 3 个正交原语（`run` · `wait` · `session`）、自带每工作流独立 Git 历史的 `workflows/` 工作流库与统一外部授权面，掌控你的本机进程、原子文本/二进制文件、原生根级 Chrome DevTools（CDP + `Tracing.start`）与 Windows 桌面。**
 
 [![Release](https://img.shields.io/github/v/release/hicancan/local-runtime-mcp?style=flat-square)](https://github.com/hicancan/local-runtime-mcp/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/hicancan/local-runtime-mcp/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/hicancan/local-runtime-mcp/actions/workflows/ci.yml)
@@ -13,7 +13,7 @@
 
 [English](README.md) · **简体中文**
 
-[为什么选 `lrmcp`](#为什么选-lrmcp) · [大一统架构](#大一统架构) · [4 个正交原语](#4-个正交原语) · [快速上手](#快速上手) · [远程隧道与 OAuth](#远程隧道与-oauth) · [Web & App MCP 沉淀](#web-mcp--app-mcp-正向沉淀) · [活动台与审计](#活动台与审计) · [安全与许可](#安全隐私与许可)
+[为什么选 `lrmcp`](#为什么选-lrmcp) · [大一统架构](#大一统架构) · [3 个正交原语](#3-个正交原语) · [快速上手](#快速上手) · [远程隧道与 OAuth](#远程隧道与-oauth) · [工作流与外部接入](#工作流与外部接入) · [活动台与审计](#活动台与审计) · [安全与许可](#安全隐私与许可)
 
 </div>
 
@@ -23,16 +23,16 @@
 
 传统 MCP 方案把几十个扁平单步工具塞进各自独立的 Node/Python 子进程：每读一个文件、点一次按钮、查一条网络请求都要往返大模型一轮，把几十 KB 原始 DOM 和 JSON 倒进上下文；每换一个 IDE 或重启会话，Edge/Chrome 还得反复弹一次远程调试授权框。
 
-`lrmcp` 把整套能力收敛进**一枚 ~33 MB、零外部运行时依赖的 Go 单二进制守护进程**（内嵌 Rust Windows UIA 引擎 + SQLite WAL/FTS5 审计库 + 本地活动台 `/ui`），对外仅暴露 **4 个正交原语**：
+`lrmcp` 用一个 Go 守护进程托管 Windows UIA、SQLite 审计库和本机活动台。MCP 接口由三个内置原语和调用方获准使用的工作流组成。
 
-| 维度 | 传统扁平 MCP / `chrome-devtools-mcp` | `lrmcp`（v18） |
+| 维度 | 传统扁平 MCP / `chrome-devtools-mcp` | `lrmcp`（v19） |
 | --- | --- | --- |
-| **工具门面** | 25–40 个零散工具，Schema 臃肿、单步串行往返 | **4 个正交原语**（`run`、`wait`、`session`、`capability_propose`）+ 主人审批的站点/软件协议 |
+| **工具门面** | 25–40 个零散工具，Schema 臃肿、单步串行往返 | **3 个正交原语**（`run`、`wait`、`session`）+ 自带独立 Git 历史的可复用 `workflows/` 工作流 |
 | **并发与状态** | 每步来回刷大模型，中间数据撑爆上下文 | **按会话常驻的并发 JS 引擎**（`Promise.allSettled`、AST 跨轮持久化、裸表达式回显）——内存内过滤，只吐精炼结果 |
-| **浏览器与 DevTools** | 每端独立 `npx`/Node 进程，换端反复弹窗；扩展 `chrome.debugger` 弹横幅冲突 | **全机唯一浏览器根级 CDP 长连接**（`DevToolsActivePort`）：点一次允许，全端共享免打扰。完整 DevTools + **进程级 `Tracing.start`** + 内核 Performance API + **AX 增量 Diff（体积 -77.8%）** |
-| **配套浏览器扩展** | 沉重的 `debugger` 调度器 | **瘦身零 `debugger` 扩展（~790 行 TS）**，仅管 Web Bridge 网页互联、主人 `L` 审批面板与原生 `tabGroups` |
-| **跨域协同与云端** | 仅限本地浏览器，各工具割裂 | 原生 `proc`（pipe/PTY）、SHA-256 原子 `fs`、`img`、Rust Windows WGC/UIA 桌面控制，外加热插拔 **OpenAI & Cloudflare 隧道** |
-| **治理与隐私** | 无跨端任务审计、常留僵尸标签页 | 嵌入式 **SQLite WAL + FTS5 审计**、本机 `/ui` 活动台、`session(done)` 自动回收临时页、**零外部遥测** |
+| **浏览器与 DevTools** | 每端独立 `npx`/Node 进程，换端反复弹窗；扩展 `chrome.debugger` 弹横幅冲突 | **全机唯一浏览器根级 CDP 长连接**（`DevToolsActivePort`）：点一次允许，全端共享免打扰。完整 DevTools + **进程级 `Tracing.start`** + 内核 Performance API + 缩放感知元素截图 + **AX 增量 Diff（体积 -77.8%）** |
+| **配套浏览器扩展** | 沉重的 `debugger` 调度器 | 轻量扩展负责 Web Bridge、当前网站接入和原生 `tabGroups` |
+| **跨域协同与云端** | 仅限本地浏览器，各工具割裂 | 原生 `proc`（pipe/PTY）、SHA-256 原子文本与二进制 `fs`、`img`、Rust Windows WGC/UIA 桌面控制，外加热插拔 **OpenAI & Cloudflare 隧道** |
+| **治理与任务总线** | 无跨端任务审计、轮询脚本泛滥、常留僵尸页 | 嵌入式 **SQLite WAL + FTS5 审计与跨端任务信道**（`session` 委派回执 + 零轮询 `wait`）、本机 `/ui` 活动台、`session(done)` 自动回收临时页、**零外部遥测** |
 
 ---
 
@@ -51,7 +51,7 @@ flowchart TB
     subgraph Runtime["② 本机唯一常驻核心（lrmcp 单二进制） ⇄ 零 debugger 轻扩展"]
         direction LR
         subgraph Daemon["lrmcp Go 单二进制守护进程（用户会话常驻）"]
-            MCP["4 个正交探索原语<br/>run · wait · session · capability_propose<br/>+ 已批准的 Web / App MCP 协议"]
+            MCP["3 个内置原语<br/>run · wait · session<br/>+ 已授权的工作流"]
             VM["有状态并发 JS 编排引擎（Goja AST）<br/>跨轮变量/类常驻 · Promise.allSettled<br/>严格 snake_case · help() · Web 全局对象"]
             CDP["原生 Go 浏览器根级 CDP 引擎<br/>全端共享单 WS · 零竞态开页<br/>AX Diff · Network · CSS · Tracing.start"]
             GOV["主权治理与审计<br/>SQLite WAL + FTS5 · /ui 活动台<br/>临时页自动回收 · SDK 级只读沙箱"]
@@ -59,13 +59,13 @@ flowchart TB
             VM --> CDP
             VM -. 审计流 .-> GOV
         end
-        Ext["瘦身扩展（~790 行 TS · 零 debugger）<br/>1. Web Bridge（:9315 网页零密钥反向调能力）<br/>2. 主人 L 审批与授权面板<br/>3. 原生 Tab Groups 标签组"]
+        Ext["浏览器扩展<br/>Web Bridge (:9315) · 当前网站接入 · 标签组"]
         Daemon <-->|":9315 本机回环 WS+HTTP"| Ext
     end
 
     subgraph World["③ 对称的能力世界（通用探索 → 编译沉淀 → 全端复用）"]
-        OS["本机操作系统与软件世界<br/>探索：proc · fs · desktop (Rust UIA) · img<br/>沉淀：App MCP (capabilities/&lt;app&gt;/)"]
-        Browser["真实 Chromium 浏览器（复用主账号登录态）<br/>探索+DevTools：直连根 CDP (9222/57419)<br/>沉淀：Web MCP (capabilities/&lt;site&gt;/)"]
+        OS["本机操作系统<br/>proc · fs · desktop (Rust UIA) · img"]
+        Browser["Chromium 浏览器配置<br/>直连浏览器进程级 CDP"]
     end
 
     Local --> MCP
@@ -78,14 +78,13 @@ flowchart TB
 
 ---
 
-## 4 个正交原语
+## 3 个正交原语
 
 | 原语 | 职责 |
 | --- | --- |
-| **`run(title, code, done_title?, yield_ms?, max_output_bytes?)`** | 在当前会话的持久 JS 虚拟机里并发调度 `proc`、`fs`、`browser`、`desktop`、`img`、`caps`、`emitImage`、`print`、`sleep`、`help()` 以及标准 Web 全局对象（`URL`、`URLSearchParams`、`atob`、`btoa`、`setTimeout`、内嵌 IANA `tzdata` 的 `Intl.DateTimeFormat` 与 `Date.toLocale*String`）。顶层 `let`/`const`/`var`/`function`/`class` 跨轮保留；末尾裸表达式自动回显在 `cell.value`。 |
-| **`wait(cell_id, yield_ms?, terminate?)`** | 续接耗时较长的执行单元、收集增量输出与图片，或随时一键终止。 |
-| **`session(action='start'\|'update'\|'done', ...)`** | 单次只读查询可直接调用 `run` 免开闭会话；多步任务或打开浏览器标签页时用 `start` 建立命名任务线，`done` 时自动关闭未移交用户的临时标签页并明确回传 `closed_tabs`。 |
-| **`capability_propose(name, definition, script)`** | 模型探索完某个网站后，把可复用步骤写成确定性脚本提交提案，经主人在扩展 `L` 面板审代码批准后正式生效。 |
+| **`run(title, code, done_title?, yield_ms?, max_output_bytes?)`** | 在当前会话的持久 JS 虚拟机里并发调度 `proc`、`fs`（文本 + 二进制）、`browser`、`desktop`、`img`、`workflows`（`list`/`call`/`save`/`setEnabled`/`delete`）、`emitImage`、`print`、`sleep`、`help()` 以及标准 Web 全局对象（`URL`、`URLSearchParams`、`atob`、`btoa`、`setTimeout`、内嵌 IANA `tzdata` 的 `Intl.DateTimeFormat` 与 `Date.toLocale*String`）。顶层 `let`/`const`/`var`/`function`/`class` 跨轮保留；末尾裸表达式自动回显在 `cell.value`。 |
+| **`wait(cell_id \| session_id / agent_id / assignee / parent_id, ...)`** | 续接耗时较长的执行单元 `cell_id`、收集增量输出与图片或一键终止；**或**零轮询阻塞等待跨端审计会话命中 `until`（`waiting`/`done`/`error`）及错误增量事件。 |
+| **`session(action='start'\|'update'\|'done'\|'get'\|'list', ...)`** | 单次只读查询可直接调用 `run` 免开闭会话；多步或跨端协作任务用 `start` 建立或委派命名任务线（`cwd`、`parent_id`、`assignee`、`prompt`、`artifacts`），在 Studio 顶部一键打开关联本地目录，`done` 时回传产物摘要并自动关闭未移交用户的临时标签页。 |
 
 ### 一轮调用，多域真并发示例
 
@@ -123,11 +122,11 @@ const [snap, css, reqs] = await Promise.all([
   - `proc.run(program, args?, { cwd?, env?, stdin?, keep_stdin_open?, timeout_seconds?, max_output_bytes?, max_output_tokens?, yield_time_ms?, io_mode?: "pipe"|"pty", columns?, rows? })`
   - `proc.run({ cmd, shell?: "pwsh"|"cmd"|"bash"|"sh", cwd?, env?, ... })`
   - `proc.continue({ session_id, output_cursor?, stdin?, close_stdin?, terminate?, yield_time_ms? })` · `proc.kill(session_id)`
-- **`fs`** — 路径锁 + SHA-256 乐观锁原子文件系统：
+- **`fs`** — 路径锁 + SHA-256 乐观锁原子文本与二进制文件系统：
   - `fs.list(path, { max_depth?, include_hidden?, max_entries? }?)`
   - `fs.stat(path, { with_sha256? }?)`
-  - `fs.read(path, { start_line?, end_line?, line_count?, max_bytes?, with_sha256? }?)`（1-based 闭区间）
-  - `fs.write(path, content, { mode?: "create"|"replace", expected_sha256?, create_parents? }?)`
+  - `fs.read(path, { encoding?: "utf8"|"bytes"|"base64", start_line?, end_line?, line_count?, max_bytes?, with_sha256? }?)`（1-based 闭区间）
+  - `fs.write(path, contentOrBytesOrShot, { mode?: "create"|"replace"|"overwrite", expected_sha256?, create_parents? }?)`（直接接收 `string`、`Uint8Array`、`ArrayBuffer`、`{ base64 }` 或 `tab.screenshot()` 返回值）
   - `fs.patch(path, [{ before?, old, new, after? }], expected_sha256)`
   - `fs.search(path, query, { regex?, case_sensitive?, include_hidden?, max_results? }?)`
 - **`browser` 与 `TabHandle`** — 原生浏览器根级 CDP（自动发现 Edge/Chrome `DevToolsActivePort`）：
@@ -136,8 +135,8 @@ const [snap, css, reqs] = await Promise.all([
   - `browser.tab(id)` · `browser.cdp(method, params?, browser_id?)` · `browser.cleanup()`
   - `browser.traceStart({ browser_id?, tab_id?, reload?, ignore_cache?, categories? }?)` · `browser.traceStop(file_path?, browser_id?)`（`IO.read` 无损落盘原始轨迹 + 直接读取浏览器内核 Web Performance API：`ttfb_ms`、`fcp_ms`、`lcp_ms`、`dcl_ms`、`load_ms`、`cls`）
   - `tab.goto(url)` · `reload()` · `back()` · `forward()` · `close()` · `markHandoff()`
-  - `tab.snapshot({ diff?: true, max_elements?, max_text? }?)` · `tab.screenshot({ full_page?, clip_x?, clip_y?, clip_width?, clip_height? }?)` · `tab.eval(jsOrFn, ...args)` · `tab.cdp(method, params?)`
-  - 带自动等待的语义定位器：`tab.getByRole(role, nameOrOpts?)` · `getByText` · `getByLabel` · `getByPlaceholder` · `locator(css)` → `.click()` / `.doubleClick()` / `.hover()` / `.fill(t)` / `.type(t)` / `.press(k)` / `.select(o)` / `.check(b)` / `.uploadFiles(paths)` / `.waitFor({ timeout_ms? })` / `.nth(i)`
+  - `tab.snapshot({ diff?: true, max_elements?, max_text? }?)` · `tab.screenshot({ full_page?, locator?, padding?, scale?, clip_x?, clip_y?, clip_width?, clip_height? }?)` · `tab.eval(jsOrFn, ...args)` · `tab.cdp(method, params?)`
+  - 带自动等待的语义定位器：`tab.getByRole(role, nameOrOpts?)` · `getByText` · `getByLabel` · `getByPlaceholder` · `locator(css)` → `.click()` / `.doubleClick()` / `.hover()` / `.fill(t)` / `.type(t)` / `.press(k)` / `.select(o)` / `.check(b)` / `.uploadFiles(paths)` / `.screenshot({ padding?, scale? }?)` / `.waitFor({ timeout_ms? })` / `.nth(i)`
   - 全套 DevTools：`tab.network({ resource_types?, url_contains?, include_preserved?, failed_only?, limit? }?)` · `tab.networkBody(request_id)` · `tab.console({ levels?, limit? }?)` · `tab.emulate({ width?, height?, mobile?, cpu_throttling_rate?, network_preset?, color_scheme?, reduced_motion?, forced_colors?, user_agent?, geolocation?, extra_headers? })` · `tab.css(selectorOrLoc)` · `tab.heapSnapshot(file_path?)` · `tab.logpoint(url, line, expr, col?)` · `tab.screencastStart(opts?)` · `tab.screencastStop()`
 - **`desktop`** — 内嵌 Rust Windows Graphics Capture（窗口被遮挡也能清晰抓帧）+ UI Automation（观察和语义控件操作绝不抢焦点；仅物理键鼠需借用独占令牌，屏幕底部带可随时点停的提示条）：
   - `desktop.targets({ pid?, title?, process? }?)` · `desktop.state(opts?)` · `desktop.wait(opts)` · `desktop.action(act)` · `desktop.control("status"|"acquire"|"release", opts?)`
@@ -196,10 +195,7 @@ const [snap, css, reqs] = await Promise.all([
 # 热插 Cloudflare Tunnel + 公网回环 HTTP（127.0.0.1:9316）
 ./lrmcp.exe tunnel up cloudflare
 
-# 实时将任意外线收紧为严格只读（在 JS SDK 层硬拦截写与进程执行）
-./lrmcp.exe grant remote openai --read-only
-
-# 拔掉单条或全部外线（拔除后外网暴露面严格为 0）
+# 停止公网通道并保留调用方配置
 ./lrmcp.exe tunnel down all
 ```
 
@@ -213,12 +209,11 @@ const [snap, css, reqs] = await Promise.all([
 ./lrmcp.exe setup oauth --client-name gemini --redirect-uri "https://<callback-host>/<path>"
 ./lrmcp.exe setup oauth --client-name gemini --show
 
-# 签发独立命名的 Bearer 令牌（与 OAuth 在 :9316 共存）
-./lrmcp.exe setup remote-token --id worker-1 --read-only
-
 # 注册本机受控应用令牌
 ./lrmcp.exe setup client --id my-app
 ```
+
+在 **Studio → 外部接入** 中，将 OAuth 客户端或 OpenAI 入口绑定到调用方。无交互的 HTTP 客户端可在同一页面签发 Bearer 令牌，签发后将一次性显示的值保存到自己的密钥源。
 
 | 环境变量 | 对应 YAML 字段 |
 | --- | --- |
@@ -228,7 +223,7 @@ const [snap, css, reqs] = await Promise.all([
 | `LOCAL_RUNTIME_MCP_HTTP_LISTEN` / `_PUBLIC_HOST` / `_AUTH` / `_BEARER_TOKEN` | `http.*` |
 | `LOCAL_RUNTIME_MCP_OAUTH_OWNER_TOKEN` | `http.oauth.owner_token` |
 | `LOCAL_RUNTIME_MCP_CLOUDFLARE_TUNNEL_TOKEN` / `_CLOUDFLARED` | `cloudflare.tunnel_token` / `cloudflare.binary` |
-| `LOCAL_RUNTIME_MCP_CLIENT_TOKEN_<ID>` / `_REMOTE_TOKEN_<ID>` | `grants.clients` / `grants.remote.tokens` |
+| `LOCAL_RUNTIME_MCP_CLIENT_TOKEN_<ID>` | `grants.clients` |
 
 完整接入步骤见 [docs/connections.md](docs/connections.md)。
 
@@ -236,29 +231,28 @@ const [snap, css, reqs] = await Promise.all([
 
 ---
 
-## Web MCP & App MCP 正向沉淀
+## 工作流与外部接入
 
-`lrmcp` 把高成本、不稳定的网页摸索持续“编译”成可版本化迭代的确定性站点与软件协议：
-
-1. **探索**：先用 `run`（`tab.snapshot`、`tab.network`、`tab.eval`）摸清陌生网站或桌面软件。
-2. **提案**：通过 `capability_propose(name, definition, script)` 提交带精确域名与输入/输出 JSON Schema 的确定性脚本。
-3. **审批与复用**：主人在扩展 **`L` 面板** 审完代码点批准，即刻落盘至 `capabilities/<site>/`（Web MCP）或 `capabilities/<app>/`（App MCP）并热重载——底层直接走 Go 原生 CDP 执行并校验来源与 Schema，同时供所有 MCP 客户端（直接调用或在 `run` 内经 `caps.call(...)` 并发混编）与获得主人授权的网页（经 `:9315` **Web Bridge** 零密钥调用）共同复用。
+- **工作流**。通过 `workflows.save` 或 Studio 保存脚本，每条工作流由一对 `<命名空间>/<名称>.{json,js}` 文件组成，并声明可用范围。Studio 支持启停、打开目录、查看每条工作流的 Git 历史、差异与回滚。`workflows.directory` 指向独立 Git 仓库，可从其他仓库按名称导入，也可绑定私有远端同步自己的工作流库。相同内容会跳过，同名冲突保留本机文件。
+- **基础设置 → 隧道**。控制通道启停和租约。启停通道时，各调用方的授权和接入开关继续保留。
+- **外部接入**。管理远端调用方、本机应用和网站的权限。一个远端调用方可有多条接入，每条可以单独撤销。「仅指定工作流」按已勾选的名单生效，空名单代表零工作流权限。「停用全部调用方」保留通道和接入配置。
 
 ---
 
 ## 活动台与审计
 
-每一次调用都按任务线沉淀进纯 Go 嵌入式 **SQLite WAL + FTS5** 审计库（`lrmcp-audit.db`），支持 `title` → `done_title` 双态摘要翻转、细粒度 `sub_ops` 耗时与错参追踪，以及空置 15 分钟自动衰减为 `idle`。
+每一次调用都按任务线沉淀进纯 Go 嵌入式 **SQLite WAL + FTS5** 审计库（`lrmcp-audit.db`），支持 `title` → `done_title` 双态摘要翻转、细粒度 `sub_ops` 耗时与错参追踪、跨端任务路由（`parent_id`/`assignee`/`prompt`/`artifacts`），以及空置 15 分钟自动衰减为 `idle`。
 
 ```powershell
 # 打开仅本机可访问的活动台（http://127.0.0.1:9317/ui/）
 ./lrmcp.exe ui
 
-# CLI 三层钻取排查
+# CLI 三层钻取与零轮询跨端等待
 ./lrmcp.exe audit list --limit 10
 ./lrmcp.exe audit events --session <ID> --compact
 ./lrmcp.exe audit show <EVENT_ID>
 ./lrmcp.exe audit search "example.com" --compact
+./lrmcp.exe audit wait --session <ID> --until waiting,done,error
 ./lrmcp.exe audit tail
 ```
 
@@ -296,7 +290,7 @@ go build -trimpath -ldflags="-s -w" -o lrmcp.exe ./cmd/lrmcp
 ## 安全、隐私与许可
 
 - 通过认证的客户端以运行 `lrmcp` 的系统账户权限执行；本机面（`127.0.0.1:9317`）与扩展桥（`127.0.0.1:9315`）严格拒绝非回环主机、跨源请求与代理头。
-- 远端外线严格遵循 `grants.remote` 权限边界（含 SDK 级只读沙箱），OAuth 授权持久化仅写入 SHA-256 摘要（`lrmcp-oauth-grants.json`，磁盘零明文令牌）。
+- 远端请求遵守 `grants.remote` 下经认证的调用方权限，含 SDK 级只读限制。新签发的远端 Bearer 令牌和持久化的 OAuth 授权以 SHA-256 摘要保存。
 - **零遥测、零静默上报**——除你主动插上的隧道之外，一切数据留在本地。
 - 详见 [SECURITY.md](SECURITY.md)、[PRIVACY.md](PRIVACY.md) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - 遵循 [GNU AGPL v3.0 only](LICENSE) 开源许可。

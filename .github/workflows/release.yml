@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to package and publish (e.g. v18.2.1)'
+        description: 'Release tag to package and publish (e.g. v19.0.1)'
         required: true
         type: string
 
@@ -102,7 +102,6 @@ jobs:
           Copy-Item README.md,README.zh-CN.md,SECURITY.md,PRIVACY.md,config.example.yaml,LICENSE,THIRD_PARTY_NOTICES.md "dist/$name/"
           Copy-Item -LiteralPath licenses -Destination "dist/$name/licenses" -Recurse
           Copy-Item -LiteralPath docs -Destination "dist/$name/docs" -Recurse
-          Copy-Item -LiteralPath capabilities -Destination "dist/$name/capabilities" -Recurse
           if ("${{ matrix.goos }}" -eq 'windows') {
             Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip"
           }

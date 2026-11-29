@@ -40,6 +40,9 @@ func validateCapabilities(cfg *config.Config, registry *capability.Registry) err
 }
 
 func allowsTarget(d capability.Definition, target string) bool {
+	if !d.IsTabScoped() {
+		return false
+	}
 	u, err := url.Parse(target)
 	if err != nil {
 		return false
@@ -63,17 +66,30 @@ func webHandler(grants *grantStore, registry *capability.Registry, store *audit.
 		if !ok || !grant.Use {
 			return nil, errors.New("this website has no local runtime grant")
 		}
+		if grant.ExpiresAt > 0 && time.Now().Unix() > grant.ExpiresAt {
+			return nil, errors.New("this website grant has expired")
+		}
+		mode, _ := webModeAndWorkflows(grant)
 		switch request.Method {
 		case "capabilities.list":
 			result := []capability.Definition{}
 			for _, d := range registry.List() {
+				if mode == "full" {
+					result = append(result, d)
+					continue
+				}
+				if mode == "read_only" && d.Annotations.ReadOnlyHint && !d.Annotations.DestructiveHint {
+					result = append(result, d)
+					continue
+				}
 				if _, ok := grant.Capabilities[d.Name]; ok {
+					result = append(result, d)
+				} else if !d.IsTabScoped() && contains(grant.Tools, d.Name) {
 					result = append(result, d)
 				}
 			}
-			// Machine tools lent to this site come with their annotations: the site asks its person before any change.
 			for _, d := range grants.machine.list() {
-				if contains(grant.Tools, d.Name) {
+				if mode == "full" || (mode == "read_only" && d.Annotations.ReadOnlyHint && !d.Annotations.DestructiveHint) || contains(grant.Tools, d.Name) {
 					result = append(result, d)
 				}
 			}
@@ -85,7 +101,10 @@ func webHandler(grants *grantStore, registry *capability.Registry, store *audit.
 			}
 			rawInput, _ := json.Marshal(p.Input)
 			start := time.Now()
-			if contains(grant.Tools, p.Name) {
+			def, hasDef := registry.Get(p.Name)
+			_, isBuiltIn := grants.machine.find(p.Name)
+			allowedByMode := mode == "full" || (mode == "read_only" && ((hasDef && def.Annotations.ReadOnlyHint && !def.Annotations.DestructiveHint) || (isBuiltIn && p.Name == "wait")))
+			if contains(grant.Tools, p.Name) || (allowedByMode && (isBuiltIn || (hasDef && !def.IsTabScoped()))) {
 				evID, sid := store.StartTool(audit.StartToolInput{
 					SessionID:  "web:" + source.Origin,
 					AgentID:    source.Origin,
@@ -94,7 +113,32 @@ func webHandler(grants *grantStore, registry *capability.Registry, store *audit.
 					ToolName:   p.Name,
 					RawArgs:    rawInput,
 				})
-				res, err := grants.machine.call(ctx, p.Name, p.Input)
+				var (
+					res any
+					err error
+				)
+				if isBuiltIn {
+					res, err = grants.machine.call(ctx, p.Name, p.Input)
+				} else {
+					runRes, invErr := registry.Invoke(ctx, capability.CallOptions{
+						Name:           p.Name,
+						Input:          p.Input,
+						SessionID:      "web:" + source.Origin,
+						ReadOnly:       mode == "read_only",
+						AllowLocalOnly: false,
+					})
+					if invErr != nil {
+						err = invErr
+					} else if runRes.Status != "done" {
+						if runRes.Error != "" {
+							err = errors.New(runRes.Error)
+						} else {
+							err = errors.New("workflow did not complete synchronously")
+						}
+					} else {
+						res = runRes.Value
+					}
+				}
 				dur := time.Since(start).Milliseconds()
 				if err != nil {
 					store.FinishTool(evID, sid, audit.FinishToolInput{Status: "error", ErrorText: err.Error(), DurationMS: dur})
@@ -104,8 +148,12 @@ func webHandler(grants *grantStore, registry *capability.Registry, store *audit.
 				return res, err
 			}
 			target, ok := grant.Capabilities[p.Name]
+			if !ok && allowedByMode && hasDef && def.IsTabScoped() && len(def.Origins) > 0 {
+				target = def.Origins[0] + "/"
+				ok = true
+			}
 			if !ok {
-				return nil, errors.New("this capability is not granted to this website")
+				return nil, errors.New("this workflow is not granted to this website")
 			}
 			evID, sid := store.StartTool(audit.StartToolInput{
 				SessionID:  "web:" + source.Origin,

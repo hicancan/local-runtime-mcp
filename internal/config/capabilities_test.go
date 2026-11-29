@@ -6,25 +6,25 @@ import (
 	"testing"
 )
 
-func TestCapabilityDirectoryUsesConfigurationLocation(t *testing.T) {
+func TestWorkflowDirectoryUsesConfigurationLocation(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, FileName)
-	if err := os.WriteFile(path, []byte("capabilities:\n  directory: capabilities\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("workflows:\n  directory: workflows\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored.Capabilities.Directory != "capabilities" {
+	if stored.Workflows.Directory != "workflows" {
 		t.Fatal("loading persistent settings destroyed a portable relative path")
 	}
 	resolved, err := Resolve(path, Overrides{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.Capabilities.Directory != filepath.Join(dir, "capabilities") {
-		t.Fatalf("directory depends on cwd: %q", resolved.Capabilities.Directory)
+	if resolved.Workflows.Directory != filepath.Join(dir, "workflows") {
+		t.Fatalf("directory depends on cwd: %q", resolved.Workflows.Directory)
 	}
 }
 

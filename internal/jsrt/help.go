@@ -3,7 +3,7 @@ package jsrt
 import "strings"
 
 const helpIndex = `Local Runtime MCP (lrmcp) JS SDK — call help("<topic>") for details.
-Topics: proc, fs, browser, tab, locator, desktop, img, files, caps, utils
+Topics: proc, fs, browser, tab, locator, desktop, img, files, workflows, utils
 
 Quick reference:
 - proc:    proc.run(program, args?, opts?) | proc.run({ cmd, shell?, cwd?, env?, stdin?, timeout_seconds?, max_output_tokens?, yield_time_ms?, io_mode? }) | proc.continue(opts) | proc.kill(session_id)
@@ -13,7 +13,7 @@ Quick reference:
 - desktop: desktop.targets(opts?) | desktop.state(opts?) | desktop.wait(opts) | desktop.action(act) | desktop.control(kindOrOpts, opts?)
 - img:     img.read(path, opts?) | emitImage(imgOrShotOrPath, label?)
 - files:   inputFiles (array of host-transferred files staged locally) | inputFile (inputFiles[0] or null)
-- caps:    caps.list() | caps.call(name, args?, browser_id?, tab_id?)
+- workflows: workflows.list() | workflows.call(name, args?, browser_id?, tab_id?) | workflows.save(name, def, script, msg?) | workflows.setEnabled(name, on) | workflows.delete(name)
 - utils:   print(...args) | write(...args) | console.log(...) | sleep(ms) | help(topic?)
 
 Tips:
@@ -42,10 +42,11 @@ Example:
   Returns: { entries: [{ path, type: "file"|"directory", size?, modified_at }], truncated, skipped }
 - fs.stat(path, { with_sha256? }? | bool?)
   Returns: { path, type, size, modified_at, mime_type?, symlink_target?, sha256? }
-- fs.read(path, { start_line?, end_line?, line_count?, max_bytes?, with_sha256? }?)
-  Note: 1-based inclusive line numbers; pass end_line OR line_count (not both).
-  Returns: { path, content, size, start_line, end_line, next_line?, truncated, sha256? }
-- fs.write(path, content, { mode?: "create"|"replace", expected_sha256?, create_parents? }?)
+- fs.read(path, { start_line?, end_line?, line_count?, max_bytes?, with_sha256?, encoding?: "utf8"|"bytes"|"base64" }?)
+  Note: 1-based inclusive line numbers for text; encoding="bytes" returns Uint8Array in .bytes, "base64" returns .base64.
+  Returns: { path, content, size, start_line, end_line, next_line?, truncated, sha256? } (or { path, bytes|base64, size, mime_type?, sha256? })
+- fs.write(path, content | Uint8Array | ArrayBuffer | { base64 } | imageResult, { mode?: "create"|"replace"|"overwrite", expected_sha256?, create_parents? }?)
+  Note: pass a tab.screenshot() / desktop.state() / img.read() result directly to save PNG/JPEG bytes zero-copy.
   Returns: { path, bytes, created, sha256 }
 - fs.patch(path, hunks, expected_sha256)
     hunks: [{ before?, old, new, after? }]
@@ -78,7 +79,7 @@ Navigation & lifecycle:
 - tab.markHandoff() (sync; keeps tab open for the user after session(done))
 Inspection & scripting:
 - tab.snapshot({ diff?: true, max_elements?: 500, max_text?: 50000 }?) -> incremental AX tree + refs
-- tab.screenshot({ full_page?, clip_x?, clip_y?, clip_width?, clip_height? }?) -> pass result to emitImage(shot, label)
+- tab.screenshot({ full_page?, clip_x?, clip_y?, clip_width?, clip_height?, scale?, locator?, padding? }?) -> pass result to emitImage(shot, label) or fs.write(path, shot)
 - tab.eval(scriptOrFn, ...args) -> evaluates JS string or (fn, ...args) in page context (args are serialized across the VM boundary, e.g. tab.eval((id) => fetch('/api/' + id), id))
 - tab.cdp(method, params?) -> raw page-target CDP command
 Locators (sync handle -> async actions with auto-wait):
@@ -102,6 +103,7 @@ DevTools:
 - loc.fill(text) | loc.type(text) | loc.press(key) | loc.select(option) | loc.check(checked?)
 - loc.uploadFiles(pathsArray)
 - loc.waitFor({ timeout_ms? }?)
+- loc.screenshot({ scale?, padding? }?) -> pass result to emitImage(shot) or fs.write(path, shot)
 - loc.nth(index) -> returns narrowed LocatorHandle`,
 
 	"desktop": `desktop SDK (native Windows Rust WGC + UI Automation):
@@ -127,9 +129,12 @@ DevTools:
   await proc.run("pwsh", ["-NoProfile", "-Command", "Copy-Item -LiteralPath '" + inputFile.path + "' -Destination 'D:\\Downloads\\saved.png'"]);
   const im = await img.read(inputFile.path); emitImage(im, "echo");`,
 
-	"caps": `caps SDK (owner-approved site/app capabilities):
-- caps.list() -> Promise<CapabilityDefinition[]>
-- caps.call(name, args?, browser_id?, tab_id?) -> Promise<any> (browser_id & tab_id required for webpage capabilities)`,
+	"workflows": `workflows SDK (saved reusable run workflows with automatic Git history):
+- workflows.list() -> Promise<WorkflowDefinition[]>
+- workflows.call(name, args?, browser_id?, tab_id?) -> Promise<any> (browser_id & tab_id required for tab-scoped workflows)
+- workflows.save(name, definition, script, commit_message?) -> Promise<{ name, scopes, disabled, definition_path, script_path }> (validates, hot-reloads, auto-commits to workflows Git repo; blocked in read-only mode)
+- workflows.setEnabled(name, enabled) -> Promise<{ name, disabled }>
+- workflows.delete(name) -> Promise<{ deleted, name }>`,
 
 	"utils": `Built-in helpers & Web globals:
 - print(...args) / console.log(...args) -> appends line to cell.output

@@ -6,15 +6,19 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/hicancan/local-runtime-mcp/internal/audit"
 	"github.com/hicancan/local-runtime-mcp/internal/browser"
 	"github.com/hicancan/local-runtime-mcp/internal/capability"
+	"github.com/hicancan/local-runtime-mcp/internal/filesystem"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func TestLocalAppToolHasNoServerRouteWithoutStdioActivation(t *testing.T) {
+func TestLocalOnlyCapabilityHasNoServerRouteWithoutLocalActivation(t *testing.T) {
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -25,13 +29,17 @@ func TestLocalAppToolHasNoServerRouteWithoutStdioActivation(t *testing.T) {
 		t.Fatal(err)
 	}
 	definition := fmt.Sprintf(`{
-		"description":"Read a local app",
-		"command":{"executable":%s,"args":[]},
-		"inputSchema":{"type":"object","additionalProperties":false},
-		"outputSchema":{"type":"object","additionalProperties":false},
+		"description":"Read a local CLI app",
+		"scopes":["proc"],
+		"programs":[%s],
+		"inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+		"outputSchema":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false},
 		"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
 	}`, path)
 	if err := os.WriteFile(filepath.Join(root, "fixture", "read.json"), []byte(definition), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "fixture", "read.js"), []byte(`async () => ({ ok: true })`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	registry, err := capability.Load(root, nil)
@@ -67,62 +75,74 @@ func TestLocalAppToolHasNoServerRouteWithoutStdioActivation(t *testing.T) {
 				}
 			}
 			if found != tc.local {
-				t.Fatal("app tool visibility does not match its activation")
+				t.Fatal("local-only capability visibility does not match its activation")
 			}
 			if !tc.local {
 				result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "fixture.read", Arguments: map[string]any{}})
 				if err == nil && !result.IsError {
-					t.Fatal("unregistered app tool remained callable")
+					t.Fatal("unregistered local-only capability remained callable")
 				}
 			}
 		})
 	}
 }
 
-type capabilityBrowser struct{ calls int }
+type capabilityBrowser struct{}
 
 func (*capabilityBrowser) Tabs(context.Context, string) ([]browser.Tab, error) {
 	return []browser.Tab{{ID: "tab", URL: "https://example.test/course"}}, nil
 }
 
-func (b *capabilityBrowser) Act(context.Context, browser.Action) (browser.ActionResult, error) {
-	b.calls++
-	return browser.ActionResult{Success: true, Value: map[string]any{"text": "page result"}}, nil
-}
-
-func TestFileCapabilityIsDiscoverableAndCallableThroughRealMCP(t *testing.T) {
+func TestUnifiedCapabilitiesDiscoverableProposableAndCallableThroughRealMCP(t *testing.T) {
 	root := t.TempDir()
+	outDir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, "example"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	definition := `{
+	tabDef := `{
   "title":"Read an example page","description":"Read the selected example page",
+  "scopes":["tab"],
   "origins":["https://example.test"],
   "inputSchema":{"type":"object","$defs":{"text":{"type":"string"}},"properties":{"text":{"$ref":"#/$defs/text"}},"required":["text"],"additionalProperties":false},
   "outputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false},
   "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}
 }`
-	if err := os.WriteFile(filepath.Join(root, "example", "read.json"), []byte(definition), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "example", "read.json"), []byte(tabDef), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "example", "read.js"), []byte("async function(input) { return {text:input.text}; }"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "example", "read.js"), []byte("async function(input) { return {text: 'echo:' + input.text}; }"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	executor := &capabilityBrowser{}
-	registry, err := capability.Load(root, executor)
+
+	workflowDef := `{
+  "title":"Save binary artifact","description":"Write base64 bytes via scoped fs.write",
+  "scopes":["fs.write"],
+  "inputSchema":{"type":"object","properties":{"path":{"type":"string"},"b64":{"type":"string"}},"required":["path","b64"],"additionalProperties":false},
+  "outputSchema":{"type":"object","properties":{"bytes":{"type":"integer"},"hasProc":{"type":"boolean"}},"required":["bytes","hasProc"],"additionalProperties":false},
+  "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+}`
+	workflowScript := `async function(input) {
+  const w = await fs.write(input.path, { base64: input.b64 }, { mode: "overwrite", create_parents: true });
+  return { bytes: w.bytes, hasProc: typeof proc !== "undefined" };
+}`
+
+	registry, err := capability.Load(root, &capabilityBrowser{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
-	go func() { _ = New(Dependencies{Capabilities: registry}).Run(ctx, serverTransport) }()
+	go func() {
+		_ = New(Dependencies{Capabilities: registry, Filesystem: filesystem.New()}).Run(ctx, serverTransport)
+	}()
 	client := mcp.NewClient(&mcp.Implementation{Name: "capability-client", Version: "1"}, nil)
 	session, err := client.Connect(ctx, clientTransport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer session.Close()
+
 	listed, err := session.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -133,12 +153,10 @@ func TestFileCapabilityIsDiscoverableAndCallableThroughRealMCP(t *testing.T) {
 			found = registered
 		}
 	}
-	// The 3 core primitives (run, wait, session), capability_propose, and the 1 file capability = 5 tools.
-	if found == nil || len(listed.Tools) != 5 || found.Title != "Read an example page" || !found.Annotations.ReadOnlyHint || !*found.Annotations.OpenWorldHint {
-		t.Fatal("file capability was not registered alongside the existing tools")
+	if found == nil || len(listed.Tools) != 4 || found.Title != "Read an example page" || !found.Annotations.ReadOnlyHint {
+		t.Fatalf("tab capability not registered cleanly: len=%d found=%+v", len(listed.Tools), found)
 	}
-	// The actual advertised schema, including the routing envelope, must retain
-	// the capability's local reference semantics for clients consuming tools/list.
+	// Verify routed inputSchema preserves $ref resolution.
 	data, _ := json.Marshal(found.InputSchema)
 	var schema jsonschema.Schema
 	if err := json.Unmarshal(data, &schema); err != nil {
@@ -153,24 +171,23 @@ func TestFileCapabilityIsDiscoverableAndCallableThroughRealMCP(t *testing.T) {
 		t.Fatal("actual tools/list schema rejects valid routed arguments:", err)
 	}
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "example.read", Arguments: arguments})
-	if err != nil || result.IsError || executor.calls != 1 {
-		t.Fatal("real MCP invocation failed:", err)
+	if err != nil || result.IsError {
+		t.Fatalf("real MCP tab capability call failed: err=%v res=%+v", err, result)
 	}
 	var output map[string]any
 	decodeStructured(t, result, &output)
-	if output["text"] != "page result" {
-		t.Fatal(output)
+	if output["text"] != "echo:question" {
+		t.Fatalf("unexpected output: %+v", output)
 	}
-	if len(result.Content) != 1 || result.Content[0].(*mcp.TextContent).Text != `{"text":"page result"}` {
-		t.Fatal("MCP structured output lost its text representation")
-	}
-	// An AI proposes a tool over MCP; it is not listed until the owner approves it, then connected clients see it.
-	proposed, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "capability_propose", Arguments: map[string]any{
-		"name": "example.again", "script": "async function(input) { return {text:input.text}; }",
-		"definition": json.RawMessage(definition),
+
+	// Save a reusable workflow directly via run's workflows.save() — hot-reloads immediately into MCP tools/list!
+	saveCode := "await workflows.save('example.save_bin', " + workflowDef + ", " + fmt.Sprintf("%q", workflowScript) + ")"
+	savedRun, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "run", Arguments: map[string]any{
+		"title": "save reusable workflow",
+		"code":  saveCode,
 	}})
-	if err != nil || proposed.IsError {
-		t.Fatalf("proposal failed: %v %+v", err, proposed)
+	if err != nil || savedRun.IsError {
+		t.Fatalf("workflows.save via run failed: %v %+v", err, savedRun)
 	}
 	listedNames := func() map[string]bool {
 		names := map[string]bool{}
@@ -180,24 +197,116 @@ func TestFileCapabilityIsDiscoverableAndCallableThroughRealMCP(t *testing.T) {
 		}
 		return names
 	}
-	if listedNames()["example.again"] {
-		t.Fatal("a proposal was listed before approval")
+	if !listedNames()["example.save_bin"] {
+		t.Fatal("saved workflow did not live-sync to MCP client")
 	}
-	if err := registry.Approve("example.again"); err != nil {
+	outFile := filepath.Join(outDir, "sub", "bin.dat")
+	wfRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "example.save_bin",
+		Arguments: map[string]any{"path": outFile, "b64": "AQID/w=="},
+	})
+	if err != nil || wfRes.IsError {
+		t.Fatalf("workflow capability call failed: err=%v res=%+v", err, wfRes)
+	}
+	var wfOut map[string]any
+	decodeStructured(t, wfRes, &wfOut)
+	if wfOut["bytes"] != float64(4) || wfOut["hasProc"] != false {
+		t.Fatalf("unexpected workflow result (proc must not be exposed!): %+v", wfOut)
+	}
+	raw, err := os.ReadFile(outFile)
+	if err != nil || string(raw) != string([]byte{1, 2, 3, 255}) {
+		t.Fatalf("written binary mismatch: %x err=%v", raw, err)
+	}
+}
+
+func TestSessionDelegationAndCrossAgentWaitThroughMCP(t *testing.T) {
+	store, err := audit.Open("")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !listedNames()["example.again"] {
-		t.Fatal("an approved tool did not reach the connected client")
+	t.Cleanup(func() { _ = store.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	sT, cT := mcp.NewInMemoryTransports()
+	go func() { _ = New(Dependencies{Audit: store, Wire: "local"}).Run(ctx, sT) }()
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "coordinator", Version: "1"}, nil).Connect(ctx, cT, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, invalid := range []map[string]any{
-		{"browser_id": "profile", "tab_id": "tab", "arguments": map[string]any{"text": 7}},
-		{"browser_id": "profile", "tab_id": "tab"},
-		{"browser_id": "profile", "tab_id": "tab", "arguments": map[string]any{"text": "q"}, "script": "arbitrary"},
-	} {
-		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "example.read", Arguments: invalid})
-		if err != nil || !result.IsError || executor.calls != 1 {
-			t.Fatal("invalid tool input executed or failed outside the tool result:", err)
-		}
+	defer session.Close()
+
+	// 1. Coordinator delegates task to chatgpt without hijacking its own session.
+	startRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "session",
+		Arguments: map[string]any{
+			"action":    "start",
+			"title":     "Cloud task",
+			"assignee":  "chatgpt",
+			"prompt":    "Produce summary for unit 1",
+			"artifacts": []string{"D:/notes/u1.md"},
+		},
+	})
+	if err != nil || startRes.IsError {
+		t.Fatalf("delegation start failed: %v %+v", err, startRes)
+	}
+	var started map[string]any
+	decodeStructured(t, startRes, &started)
+	taskID, _ := started["session_id"].(string)
+	startEv := int64(started["event_id"].(float64))
+	if !strings.HasPrefix(taskID, "task-") || started["status"] != "queued" {
+		t.Fatalf("unexpected delegated task: %+v", started)
+	}
+
+	// 2. Peer fetches full prompt via session(action="get").
+	getRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "session",
+		Arguments: map[string]any{"action": "get", "session_id": taskID},
+	})
+	if err != nil || getRes.IsError {
+		t.Fatalf("session get failed: %v %+v", err, getRes)
+	}
+	var got map[string]any
+	decodeStructured(t, getRes, &got)
+	sessMap := got["session"].(map[string]any)
+	if sessMap["prompt"] != "Produce summary for unit 1" || sessMap["assignee"] != "chatgpt" {
+		t.Fatalf("session get lost prompt/assignee: %+v", sessMap)
+	}
+
+	// 3. Coordinator calls wait(session_id) while cloud peer finishes in background.
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		_, _ = store.RecordNote(audit.NoteInput{
+			SessionID: taskID,
+			AgentID:   "chatgpt",
+			Wire:      "cloudflare",
+			Status:    "done",
+			Message:   "Unit 1 summary complete",
+			Artifacts: []string{"D:/notes/u1_done.md"},
+		})
+	}()
+	waitRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "wait",
+		Arguments: map[string]any{
+			"session_id":     taskID,
+			"after_event_id": startEv,
+			"yield_ms":       5000,
+		},
+	})
+	if err != nil || waitRes.IsError {
+		t.Fatalf("session wait failed: %v %+v", err, waitRes)
+	}
+	var waited map[string]any
+	txt := waitRes.Content[0].(*mcp.TextContent).Text
+	if err := json.Unmarshal([]byte(txt), &waited); err != nil {
+		t.Fatalf("invalid wait json %q: %v", txt, err)
+	}
+	if waited["matched"] != true || waited["reason"] != "status" {
+		t.Fatalf("wait did not match done transition: %+v", waited)
+	}
+	ws := waited["session"].(map[string]any)
+	if ws["status"] != "done" || !strings.Contains(ws["result_json"].(string), "u1_done.md") {
+		t.Fatalf("wait returned wrong session payload: %+v", ws)
 	}
 }
 

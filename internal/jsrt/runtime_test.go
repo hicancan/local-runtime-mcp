@@ -14,6 +14,7 @@ import (
 
 	"github.com/dop251/goja"
 	"github.com/hicancan/local-runtime-mcp/internal/browser"
+	"github.com/hicancan/local-runtime-mcp/internal/capability"
 	"github.com/hicancan/local-runtime-mcp/internal/filesystem"
 	runtimeprocess "github.com/hicancan/local-runtime-mcp/internal/process"
 )
@@ -273,7 +274,7 @@ func TestStrictValidationReplAutoReturnHelpAndSubOpErrors(t *testing.T) {
 				fs.read(f, { startLine: 1, endLine: 5 }),
 				fs.read(f, 1, 5),
 				fs.read({ path: f, start_line: 1, end_line: 5 }),
-				caps.list(),
+				workflows.list(),
 			]);
 			res.map(x => x.status === 'rejected' ? String(x.reason) : 'ok')
 		`,
@@ -292,17 +293,17 @@ func TestStrictValidationReplAutoReturnHelpAndSubOpErrors(t *testing.T) {
 		}
 	}
 	if arr[3] != "ok" {
-		t.Fatalf("expected caps.list ok, got %#v", arr[3])
+		t.Fatalf("expected workflows.list ok, got %#v", arr[3])
 	}
-	// caps.list must be recorded in sub_ops.
+	// workflows.list must be recorded in sub_ops.
 	foundCaps := false
 	for _, op := range r2.SubOps {
-		if op.Op == "caps.list" {
+		if op.Op == "workflows.list" {
 			foundCaps = true
 		}
 	}
 	if !foundCaps {
-		t.Fatalf("expected caps.list in sub_ops, got %#v", r2.SubOps)
+		t.Fatalf("expected workflows.list in sub_ops, got %#v", r2.SubOps)
 	}
 	// All 3 parameter validation errors must also be recorded in sub_ops and counted in sub_op_errors!
 	if r2.SubOpErrors != 3 {
@@ -316,7 +317,7 @@ func TestStrictValidationReplAutoReturnHelpAndSubOpErrors(t *testing.T) {
 		Code: `
 			await Promise.allSettled([
 				fs.read(` + "`" + filepath.ToSlash(filepath.Join(dir, "missing.txt")) + "`" + `),
-				caps.list(),
+				workflows.list(),
 			]);
 			"done"
 		`,
@@ -754,5 +755,109 @@ func TestFormatLocatorTarget(t *testing.T) {
 		if got := formatLocatorTarget(tc.loc); got != tc.want {
 			t.Fatalf("formatLocatorTarget(%+v) = %q, want %q", tc.loc, got, tc.want)
 		}
+	}
+}
+
+func TestBinaryFSAndScopedCapabilityIsolation(t *testing.T) {
+	ctx := context.Background()
+	fsSvc := filesystem.New()
+	procMgr := runtimeprocess.NewManager(ctx)
+	defer procMgr.Close()
+	eng := NewEngine(ctx, Dependencies{
+		Filesystem: fsSvc,
+		Process:    procMgr,
+	})
+	defer eng.Close()
+
+	dir := t.TempDir()
+	// Create a valid PNG so img.read produces __image_bytes and fs.write saves it directly!
+	srcPNG := filepath.Join(dir, "src.png")
+	var buf bytes.Buffer
+	im := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	im.Set(0, 0, color.RGBA{R: 255, G: 0, B: 128, A: 255})
+	if err := png.Encode(&buf, im); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srcPNG, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Test Uint8Array, { base64 }, and imageResult (__image_bytes) direct fs.write + binary fs.read!
+	res, err := eng.Run(ctx, RunOptions{
+		SessionID: "bin-fs",
+		Title:     "binary fs write and read",
+		Code: `
+			const u8 = new Uint8Array([0, 1, 2, 255, 128]);
+			const p1 = ` + "`" + filepath.ToSlash(filepath.Join(dir, "u8.bin")) + "`" + `;
+			const p2 = ` + "`" + filepath.ToSlash(filepath.Join(dir, "b64.bin")) + "`" + `;
+			const p3 = ` + "`" + filepath.ToSlash(filepath.Join(dir, "copy.png")) + "`" + `;
+			const w1 = await fs.write(p1, u8, { mode: "overwrite", create_parents: true });
+			const w2 = await fs.write(p2, { base64: "AAEC/4A=" }, { mode: "overwrite" });
+			const loaded = await img.read(` + "`" + filepath.ToSlash(srcPNG) + "`" + `);
+			const w3 = await fs.write(p3, loaded, { mode: "overwrite" });
+			const rBytes = await fs.read(p1, { encoding: "bytes", with_sha256: true });
+			const rB64 = await fs.read(p2, { encoding: "base64" });
+			({
+				shaEqual: w1.sha256 === w2.sha256 && w1.sha256 === rBytes.sha256,
+				bytesLen: rBytes.bytes.length,
+				byte3: rBytes.bytes[3],
+				b64: rB64.base64,
+				pngBytes: w3.bytes,
+			})
+		`,
+	})
+	if err != nil || res.Status != "done" {
+		t.Fatalf("binary fs run failed: %+v err=%v", res, err)
+	}
+	m := res.Value.(map[string]any)
+	if m["shaEqual"] != true || m["bytesLen"] != float64(5) || m["byte3"] != float64(255) || m["b64"] != "AAEC/4A=" || m["pngBytes"].(float64) <= 0 {
+		t.Fatalf("unexpected binary fs result: %+v", m)
+	}
+
+	// 2. Test scoped capability isolation: fs.read cannot see fs.write, proc, browser, or desktop!
+	runRes, err := eng.RunCapability(ctx, capability.RunRequest{
+		Name:   "test.scoped_ro",
+		Scopes: []string{"fs.read"},
+		ReadOnly: true,
+		Input:  map[string]any{"path": filepath.ToSlash(filepath.Join(dir, "u8.bin"))},
+		Script: `async function(input) {
+			const r = await fs.read(input.path, { encoding: "base64" });
+			return {
+				b64: r.base64,
+				hasWrite: typeof fs.write !== "undefined",
+				hasProc: typeof proc !== "undefined",
+				hasBrowser: typeof browser !== "undefined",
+				hasDesktop: typeof desktop !== "undefined",
+			};
+		}`,
+	})
+	if err != nil || runRes.Status != "done" {
+		t.Fatalf("scoped capability failed: %+v err=%v", runRes, err)
+	}
+	if runRes.Value["b64"] != "AAEC/4A=" || runRes.Value["hasWrite"] != false || runRes.Value["hasProc"] != false || runRes.Value["hasBrowser"] != false || runRes.Value["hasDesktop"] != false {
+		t.Fatalf("scope isolation leaked globals: %+v", runRes.Value)
+	}
+
+	// 3. Test async yield -> wait(cell_id) on a slow capability!
+	slowRes, err := eng.RunCapability(ctx, capability.RunRequest{
+		Name:    "test.slow_cap",
+		Scopes:  []string{"fs.read"},
+		YieldMS: 30,
+		Input:   map[string]any{"n": 42},
+		Script: `async function(input) {
+			await sleep(120);
+			return { answer: input.n };
+		}`,
+	})
+	if err != nil || slowRes.Status != "running" || slowRes.CellID == "" {
+		t.Fatalf("expected yielding capability cell, got %+v err=%v", slowRes, err)
+	}
+	waited, err := eng.Wait(ctx, WaitOptions{CellID: slowRes.CellID, YieldMS: 3000})
+	if err != nil || waited.Status != "done" {
+		t.Fatalf("wait on yielded capability failed: %+v err=%v", waited, err)
+	}
+	wm := waited.Value.(map[string]any)
+	if wm["answer"] != float64(42) {
+		t.Fatalf("unexpected waited capability output: %+v", wm)
 	}
 }

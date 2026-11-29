@@ -172,8 +172,6 @@ func SummarizeTool(name string, rawArgs json.RawMessage) string {
 			return "session " + act
 		}
 		return "session update"
-	case "capability_propose":
-		return "propose page tool " + clip(str("name"), 64)
 	default:
 		return clip(name, 100)
 	}
