@@ -74,7 +74,7 @@ func (s *grantStore) saveRemoteLocked(next config.RemoteGrants) error {
 		}
 	}
 	s.remote = next
-	s.signalIngressLocked()
+	s.signalRemoteAccessLocked()
 	return nil
 }
 

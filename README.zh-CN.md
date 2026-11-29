@@ -31,7 +31,7 @@
 | **并发与状态** | 每步来回刷大模型，中间数据撑爆上下文 | **按会话常驻的并发 JS 引擎**（`Promise.allSettled`、AST 跨轮持久化、裸表达式回显）——内存内过滤，只吐精炼结果 |
 | **浏览器与 DevTools** | 每端独立 `npx`/Node 进程，换端反复弹窗；扩展 `chrome.debugger` 弹横幅冲突 | **全机唯一浏览器根级 CDP 长连接**（`DevToolsActivePort`）：点一次允许，全端共享免打扰。完整 DevTools + **进程级 `Tracing.start`** + 内核 Performance API + 缩放感知元素截图 + **AX 增量 Diff（体积 -77.8%）** |
 | **配套浏览器扩展** | 沉重的 `debugger` 调度器 | 轻量扩展负责 Web Bridge、当前网站接入和原生 `tabGroups` |
-| **跨域协同与云端** | 仅限本地浏览器，各工具割裂 | 原生 `proc`（pipe/PTY）、SHA-256 原子文本与二进制 `fs`、`img`、Rust Windows WGC/UIA 桌面控制，以及需要进程许可和接入绑定的 **OpenAI 和 Cloudflare 隧道** |
+| **跨域协同与云端** | 仅限本地浏览器，各工具割裂 | 原生 `proc`（pipe/PTY）、SHA-256 原子文本与二进制 `fs`、`img`、Rust Windows WGC/UIA 桌面控制，以及可独立启停并配置调用方的 **OpenAI 和 Cloudflare 隧道** |
 | **治理与任务总线** | 无跨端任务审计、轮询脚本泛滥、常留僵尸页 | 嵌入式 **SQLite WAL + FTS5 审计与跨端任务信道**（`session` 委派回执 + 零轮询 `wait`）、本机 `/ui` 活动台、`session(done)` 自动回收临时页、**零外部遥测** |
 
 ---
@@ -186,7 +186,7 @@ const [snap, css, reqs] = await Promise.all([
 
 ## 远程隧道与 OAuth
 
-`lrmcp start` 默认只启动本机服务。需要远程接入时，在 `local-runtime-mcp.yaml` 中配置服务商，再到 **Studio → 外部接入** 启用调用方及其接入。在「连接状态」中可随时单独允许或关闭本次运行的通道。Cloudflare 和 OpenAI 可以同时运行，操作任一通道时都会保留调用方的绑定和权限。通道有许可且有有效绑定时才会启动，最后一条有效绑定停用或过期后会关闭。
+`lrmcp start` 默认只启动本机服务。在 `local-runtime-mcp.yaml` 中配置服务商后，可在 Studio 的「连接状态」中分别启停 Cloudflare 和 OpenAI，也可以同时运行两条隧道。在「外部接入」中启用调用方及其绑定，调用方即可通过对应隧道访问。隧道可以在没有调用方时运行。
 
 ```powershell
 ./lrmcp.exe start --tunnel cloudflare
@@ -194,7 +194,7 @@ const [snap, css, reqs] = await Promise.all([
 ./lrmcp.exe tunnel status
 ```
 
-`--tunnel` 可选 `cloudflare`、`openai` 或 `http`，可重复传入。守护进程已经运行时，`start --tunnel` 会直接追加许可，无需重启。`lrmcp stop` 清除本次运行的全部许可。Windows 登录时通过计划任务启动 Cloudflare，只需传入 `start --tunnel cloudflare`。
+`--tunnel` 可选 `cloudflare`、`openai` 或 `http`，可重复传入。守护进程已经运行时，`start --tunnel` 会直接启动指定的隧道。`lrmcp stop` 会停止守护进程及其隧道。Windows 登录时通过计划任务启动 Cloudflare，只需传入 `start --tunnel cloudflare`。
 
 <details>
 <summary><strong>OAuth、命名远端令牌与环境变量配置</strong></summary>
@@ -231,7 +231,7 @@ const [snap, css, reqs] = await Promise.all([
 ## 工作流与外部接入
 
 - **工作流**。通过 `workflows.save` 或 Studio 保存脚本，每条工作流由一对 `<命名空间>/<名称>.{json,js}` 文件组成，并声明可用范围。Studio 支持启停、打开目录、查看每条工作流的 Git 历史、差异与回滚。`workflows.directory` 指向独立 Git 仓库，可从其他仓库按名称导入，也可绑定私有远端同步自己的工作流库。相同内容会跳过，同名冲突保留本机文件。
-- **连接状态**。查看浏览器连接、接入需求和通道实际状态，按通道启停本次运行的远端连接。
+- **连接状态**。查看浏览器连接和隧道状态，分别启停各条隧道。
 - **外部接入**。管理远端调用方、本机应用和网站的权限。远端调用方的每条接入均可独立启用或设定有效期。「仅指定工作流」按已勾选的名单生效，空名单代表零工作流权限。「停用全部调用方」会断开访问，保留服务商配置和各条接入的设置。
 
 ---

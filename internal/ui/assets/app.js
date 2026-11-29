@@ -116,15 +116,14 @@
       httpConfig: '远程 HTTP 监听地址由本机配置提供。',
       tunnelConfigKey: '配置项',
       tunActive: '运行中',
-      tunNotPermitted: '待启动',
       tunStarting: '启动中',
       tunStopping: '关闭中',
       tunStopped: '已停止',
       tunError: '故障',
-      tunnelDemand: (n) => `${n} 条有效接入`,
-      tunnelRun: '本次运行',
+      activeBindingCount: (n) => `${n} 条有效接入`,
       startTunnel: (name) => `启动 ${name}`,
-      tunnelUpdated: '通道设置已应用',
+      tunnelStartRequested: '已请求启动通道',
+      tunnelStopRequested: '已请求停止通道',
       accessActive: '已启用',
       accessStopped: '已停用',
       accessExpired: '已过期',
@@ -257,15 +256,14 @@
       httpConfig: 'The remote HTTP listener address is set in local configuration.',
       tunnelConfigKey: 'Config Keys',
       tunActive: 'Running',
-      tunNotPermitted: 'Awaiting start',
       tunStarting: 'Starting',
       tunStopping: 'Stopping',
       tunStopped: 'Stopped',
       tunError: 'Error',
-      tunnelDemand: (n) => `${n} active ${n === 1 ? 'connection' : 'connections'}`,
-      tunnelRun: 'This run',
+      activeBindingCount: (n) => `${n} active ${n === 1 ? 'connection' : 'connections'}`,
       startTunnel: (name) => `Start ${name}`,
-      tunnelUpdated: 'Tunnel setting applied',
+      tunnelStartRequested: 'Tunnel start requested',
+      tunnelStopRequested: 'Tunnel stop requested',
       accessActive: 'Enabled',
       accessStopped: 'Disabled',
       accessExpired: 'Expired',
@@ -1169,11 +1167,10 @@
 
   function tunnelState(wire) {
     if (!wire.configured) return t('tunnelUnconfigured');
+    if (!wire.enabled) return t(['active', 'starting', 'stopping'].includes(wire.state) ? 'tunStopping' : 'tunStopped');
     if (wire.state === 'error') return t('tunError');
     if (wire.state === 'active') return t('tunActive');
-    if (wire.state === 'stopping' || !wire.required && wire.state === 'starting') return t('tunStopping');
-    if (wire.required && !wire.permitted) return t('tunNotPermitted');
-    return t(wire.required ? 'tunStarting' : 'tunStopped');
+    return t(wire.state === 'stopping' ? 'tunStopping' : 'tunStarting');
   }
 
   function accessState(entry) {
@@ -1214,7 +1211,7 @@
             el('span', {}, [channelName(binding.channel), auth, accessState(binding), wire && tunnelState(wire)].filter(Boolean).join(' · ')),
           ),
           el('div', { class: 'binding-actions' },
-            entry.enabled && binding.enabled && wire?.configured && !wire.permitted ? el('button', {
+            entry.enabled && binding.enabled && wire?.configured && !wire.enabled ? el('button', {
               type: 'button', class: 'btn primary',
               onClick: () => void changeTunnel(wire.name, true),
             }, t('startTunnel', channelName(wire.name))) : null,
@@ -1359,12 +1356,9 @@
       el('div', { class: 'card-head' },
         el('div', { class: 'card-title' }, label),
         el('div', { class: 'binding-actions' },
-          el('span', { class: 'muted-text' }, t('tunnelDemand', wire.active_bindings || 0)),
+          el('span', { class: 'muted-text' }, t('activeBindingCount', wire.active_bindings || 0)),
           el('span', { class: `pill ${running ? 'ok' : ''}` }, tunnelState(wire)),
-          el('div', { class: 'binding-actions' },
-            el('span', { class: 'muted-text' }, t('tunnelRun')),
-            makeSwitch(wire.permitted, enabled => void changeTunnel(wire.name, enabled), !wire.configured && !wire.permitted, label),
-          ),
+          makeSwitch(wire.enabled, enabled => void changeTunnel(wire.name, enabled), !wire.configured && !wire.enabled, label),
         ),
       ),
       wire.address ? el('code', {}, wire.address) : null,
@@ -1671,7 +1665,7 @@
   }
 
   const changeAccess = (path, body, raiseError) => updateAccessSnapshot(`/ui/api/access/${path}`, body, 'toastSaved', raiseError);
-  const changeTunnel = (name, enabled) => updateAccessSnapshot('/ui/api/tunnels/set', { name, enabled }, 'tunnelUpdated');
+  const changeTunnel = (name, enabled) => updateAccessSnapshot('/ui/api/tunnels/set', { name, enabled }, enabled ? 'tunnelStartRequested' : 'tunnelStopRequested');
   const toggleAccess = (update) => changeAccess('set', update);
   const removeAccessEntry = (kind, id) => changeAccess('remove', { kind, id });
   const disconnectAllExternal = () => changeAccess('disconnect_all', {});

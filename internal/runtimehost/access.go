@@ -556,7 +556,7 @@ func (s *grantStore) disconnectAllExternal() (AccessSnapshot, error) {
 		}
 	}
 	s.bySite, s.remote, s.clients = nextWeb, nextRemote, nextClients
-	s.signalIngressLocked()
+	s.signalRemoteAccessLocked()
 	s.mu.Unlock()
 	s.audit.RecordSystem("access", "Disabled all external callers", nil)
 	return s.accessSnapshot(), nil

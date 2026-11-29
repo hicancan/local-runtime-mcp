@@ -61,7 +61,7 @@ type Backend struct {
 	Status                func(ctx context.Context) StatusSnapshot
 	AccessSnapshot        func() runtimehost.AccessSnapshot
 	SetAccess             func(upd runtimehost.AccessUpdate) (runtimehost.AccessSnapshot, error)
-	SetTunnelPermit       func(name string, enabled bool) (runtimehost.AccessSnapshot, error)
+	SetTunnelEnabled      func(name string, enabled bool) (runtimehost.AccessSnapshot, error)
 	AddRemoteCaller       func(runtimehost.AddRemoteCaller) (runtimehost.AccessSnapshot, error)
 	AddRemoteBinding      func(runtimehost.AddRemoteBinding) (runtimehost.AccessSnapshot, string, error)
 	RemoveRemoteAccess    func(kind, id string) (runtimehost.AccessSnapshot, error)
@@ -608,11 +608,11 @@ func (s *Studio) registerRoutes() {
 			writeJSONError(w, http.StatusBadRequest, "invalid_request", "A transport name and enabled boolean are required.")
 			return
 		}
-		if s.backend.SetTunnelPermit == nil {
+		if s.backend.SetTunnelEnabled == nil {
 			writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Transport controls are unavailable.")
 			return
 		}
-		snap, err := s.backend.SetTunnelPermit(req.Name, *req.Enabled)
+		snap, err := s.backend.SetTunnelEnabled(req.Name, *req.Enabled)
 		if err != nil {
 			writeJSONError(w, http.StatusUnprocessableEntity, "transport_failed", err.Error())
 			return

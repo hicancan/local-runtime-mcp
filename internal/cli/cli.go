@@ -131,7 +131,7 @@ func startCmd(ctx context.Context, args []string, stdout, stderr io.Writer, exec
 	browserFlags := addBrowserFlags(flags)
 	localFlags := addLocalFlags(flags)
 	var tunnels []string
-	flags.Func("tunnel", "permit cloudflare, openai, or http for this daemon run (repeatable)", func(name string) error {
+	flags.Func("tunnel", "start cloudflare, openai, or standalone http (repeatable)", func(name string) error {
 		switch name {
 		case "cloudflare", "openai", "http":
 			if !slices.Contains(tunnels, name) {
@@ -159,8 +159,8 @@ func startCmd(ctx context.Context, args []string, stdout, stderr io.Writer, exec
 		return err
 	}
 	if len(tunnels) != 0 {
-		if err := transport.AdminRequest(ctx, cfg.Local.Listen, cfg.Local.Token, http.MethodPost, "/admin/tunnels/permit", map[string]any{"names": tunnels}, nil); err != nil {
-			return fmt.Errorf("permit remote transports: %w", err)
+		if err := transport.AdminRequest(ctx, cfg.Local.Listen, cfg.Local.Token, http.MethodPost, "/admin/tunnels/start", map[string]any{"names": tunnels}, nil); err != nil {
+			return fmt.Errorf("start remote transports: %w", err)
 		}
 	}
 	var st connection.DaemonStatus
@@ -649,7 +649,7 @@ Usage:
   lrmcp stop                                         Gracefully stop the running daemon
   lrmcp status                                       Inspect live daemon, browser profiles, and tunnels
   lrmcp daemon                                       Run the daemon in the foreground
-  lrmcp tunnel status                                Inspect routes used by active remote bindings
+  lrmcp tunnel status                                Inspect tunnel state and active binding counts
   lrmcp grant remote CALLER_ID --mode full|read_only|workflows [--tool NAME]
   lrmcp ui [--no-open]                               Open local Sovereign Activity & Audit Studio
   lrmcp audit list [--limit N] [--agent ID] [--assignee ID] [--parent ID] [--status ST]  List audited sessions/tasks
@@ -679,10 +679,9 @@ Unified architecture:
   One detached user-session daemon owns the OS runtime (127.0.0.1:9317) and the
   bidirectional browser extension bridge (127.0.0.1:9315). All local MCP clients
   attach concurrently as stateless thin proxies; closing any IDE never stops the
-  daemon. Each detached daemon starts with no remote transport permits.
-  Repeat start --tunnel NAME to add permits for the current run. A permitted
-  transport runs while an enabled caller binding needs it. Use Studio to
-  manage caller policies and bindings.
+  daemon. A new daemon starts with its local interfaces. Repeat
+  start --tunnel NAME to start remote transports on that daemon.
+  Studio can start or stop transports and manage caller access separately.
 
 Project: https://github.com/hicancan/local-runtime-mcp
 License: GNU AGPL v3.0 only

@@ -23,21 +23,21 @@ import (
 // or admin API takes effect at once and is written back into that file, touching
 // nothing else in it (environment overrides and secrets never leave memory).
 type grantStore struct {
-	mu                 sync.RWMutex
-	bySite             map[string]config.WebGrant
-	remote             config.RemoteGrants
-	clients            []config.ClientGrant
-	path               string
-	registry           *capability.Registry
-	machine            *machineTools
-	controller         computer.Controller
-	audit              *audit.Store
-	tunnels            TunnelController
-	uiBootstrap        func() (string, error)
-	httpChannel        string
-	publicBearerDigest string
-	oauthClients       map[string]struct{}
-	ingressChanges     chan struct{}
+	mu                  sync.RWMutex
+	bySite              map[string]config.WebGrant
+	remote              config.RemoteGrants
+	clients             []config.ClientGrant
+	path                string
+	registry            *capability.Registry
+	machine             *machineTools
+	controller          computer.Controller
+	audit               *audit.Store
+	tunnels             TunnelController
+	uiBootstrap         func() (string, error)
+	httpChannel         string
+	publicBearerDigest  string
+	oauthClients        map[string]struct{}
+	remoteAccessChanges chan struct{}
 }
 
 func newGrantStore(
@@ -51,15 +51,15 @@ func newGrantStore(
 	auditStore *audit.Store,
 ) *grantStore {
 	store := &grantStore{
-		bySite:         map[string]config.WebGrant{},
-		ingressChanges: make(chan struct{}, 1),
-		remote:         cloneRemoteGrants(remote),
-		clients:        append([]config.ClientGrant(nil), clients...),
-		path:           path,
-		registry:       registry,
-		machine:        machine,
-		controller:     controller,
-		audit:          auditStore,
+		bySite:              map[string]config.WebGrant{},
+		remoteAccessChanges: make(chan struct{}, 1),
+		remote:              cloneRemoteGrants(remote),
+		clients:             append([]config.ClientGrant(nil), clients...),
+		path:                path,
+		registry:            registry,
+		machine:             machine,
+		controller:          controller,
+		audit:               auditStore,
 	}
 	for _, g := range grants {
 		store.bySite[g.Site] = g

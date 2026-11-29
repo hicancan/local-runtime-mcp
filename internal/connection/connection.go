@@ -233,7 +233,7 @@ func Run(ctx context.Context, cfg *config.Config, options Options, stdin io.Read
 	}
 
 	// Unified daemon mode: always hosts 9317 (local plane + admin + /ui studio) and 9315
-	// (browser bridge), with remote wires (openai / cloudflare / http) hot-pluggable on demand.
+	// (browser bridge), with remote wires (openai / cloudflare / http) started and stopped independently.
 	var localSrv *transport.LocalServer
 	ingress := newIngressManager(daemonCtx, cfg, host, log, func() int { return localSrv.AttachedClients() })
 	defer ingress.Close()
