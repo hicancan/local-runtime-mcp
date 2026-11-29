@@ -5,13 +5,13 @@
 ##   lrmcp setup browser                       # initialize 127.0.0.1:9315 browser extension bridge
 ##   lrmcp serve --transport stdio             # pure thin proxy; auto-spawns detached daemon
 ##   lrmcp start | stop | status               # start local-only, stop, or inspect the daemon
-##   lrmcp start --tunnel cloudflare            # permit Cloudflare for this daemon, including from a logon task
+##   lrmcp start --tunnel cloudflare            # start Cloudflare, including from a logon task
 ##   --tunnel accepts cloudflare, openai, or http and may be repeated. A running daemon
-##   accepts new permits without restarting. Permits clear when the daemon stops.
+##   starts the requested tunnels without restarting.
 ##   lrmcp ui                                  # open local-only Studio (/ui)
 ##   lrmcp audit list | search | tail | wait   # query, stream, or zero-poll wait on SQLite WAL + FTS5 audit log
-##   lrmcp tunnel status                      # inspect permits, binding demand, and transport state
-##   In Studio, edit bindings in External Access and inspect transports in Connection Status.
+##   lrmcp tunnel status                      # inspect tunnel state and active binding counts
+##   In Studio, manage bindings in External Access and control tunnels in Connection Status.
 
 # Browser-level CDP and extension bridge (Web Bridge, current-site access, Tab Groups)
 browser:
@@ -60,8 +60,8 @@ workflows:
   directory: workflows
 
 # Caller policies and authentication bindings (Studio -> External Access).
-# Remote access needs a per-daemon --tunnel permit and an enabled, unexpired caller
-# binding. A permitted route closes when its last eligible binding is disabled or expires.
+# A tunnel starts explicitly in Studio or with --tunnel. Requests through it need an
+# enabled, unexpired caller and binding.
 grants:
   # Authorized websites via the extension Web Bridge (zero page secrets).
   # web:

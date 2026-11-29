@@ -31,7 +31,7 @@ Most MCP setups scatter 30+ flat single-step tools across separate per-IDE Node/
 | **Concurrency & state** | 1 step per turn; intermediate data bloats LLM context | **Persistent per-session JS VM** (`Promise.allSettled`, AST top-level persistence, REPL auto-return) — filter in memory, return only answers |
 | **Browser & DevTools** | Per-client `npx`/Node subprocess; re-prompts on reconnect; extension `chrome.debugger` banner conflicts | **One shared browser-root CDP WebSocket** (`DevToolsActivePort`): approve once, share across every local & cloud client. Full DevTools + **browser-process `Tracing.start`** + Web Performance API + zoom-aware element capture + **-77.8% AX incremental diff** |
 | **Companion extension** | Heavy debugger scheduler | Web Bridge, current-site access, and native `tabGroups` through a slim extension |
-| **OS + Desktop + Cloud** | Browser-only, local stdio only | Native `proc` (pipe/PTY), SHA-256 atomic text & binary `fs`, `img`, Rust Windows WGC + UIA `desktop`, plus **OpenAI and Cloudflare tunnels** with per-process permits and caller bindings |
+| **OS + Desktop + Cloud** | Browser-only, local stdio only | Native `proc` (pipe/PTY), SHA-256 atomic text & binary `fs`, `img`, Rust Windows WGC + UIA `desktop`, plus **OpenAI and Cloudflare tunnels** with independent start and stop controls and caller bindings |
 | **Governance & task bus** | No cross-client audit; polling loops; orphan tabs | Embedded **SQLite WAL + FTS5 audit & cross-agent task channel** (`session` delegation + zero-poll `wait`), local `/ui` Activity Studio, `session(done)` auto-closes temp tabs, **zero external telemetry** |
 
 ---
@@ -186,7 +186,7 @@ The first `stdio` client automatically spawns a local-only daemon if needed and 
 
 ## Remote Tunnels & OAuth
 
-Plain `lrmcp start` launches a local-only daemon. For remote access, configure the provider in `local-runtime-mcp.yaml` and enable a caller and its connection in **Studio → External Access**. In **Connection Status**, permit or close each transport for the current daemon. Cloudflare and OpenAI can run together, and changing either one's permit preserves caller bindings and policies. A permitted route starts when an enabled, unexpired binding needs it and closes when its last eligible binding is disabled or expires.
+Plain `lrmcp start` launches a local-only daemon. Configure the providers in `local-runtime-mcp.yaml`, then start or stop each tunnel in **Studio → Connection Status**. Cloudflare and OpenAI can run together. In **External Access**, enable a caller and its binding to authorize that caller to use the corresponding tunnel. A tunnel can run with zero callers.
 
 ```powershell
 ./lrmcp.exe start --tunnel cloudflare
@@ -194,7 +194,7 @@ Plain `lrmcp start` launches a local-only daemon. For remote access, configure t
 ./lrmcp.exe tunnel status
 ```
 
-`--tunnel` accepts `cloudflare`, `openai`, or `http` and can be repeated. On an already running daemon, `start --tunnel` adds the requested permits without restarting it. `lrmcp stop` clears all permits for that process. A Windows logon task for Cloudflare should use only `start --tunnel cloudflare`.
+`--tunnel` accepts `cloudflare`, `openai`, or `http` and can be repeated. On an already running daemon, `start --tunnel` starts the requested tunnels without restarting it. `lrmcp stop` stops the daemon and its tunnels. A Windows logon task for Cloudflare should use only `start --tunnel cloudflare`.
 
 <details>
 <summary><strong>OAuth, Named Remote Tokens & Configuration Reference</strong></summary>
@@ -231,7 +231,7 @@ See [docs/connections.md](docs/connections.md) for step-by-step OpenAI, Cloudfla
 ## Workflows & External Access
 
 - **Workflows**. Save a reusable script through `workflows.save` or Studio. Each workflow is a `<namespace>/<action>.{json,js}` pair with declared runtime scopes. Studio offers enablement, source paths, per-workflow Git history, diffs and rollback. Point `workflows.directory` at a standalone Git repository. Import all or selected workflows from another repository, and bind a private remote to sync your own library. Identical imports are skipped and content conflicts leave the local library intact.
-- **Connection Status**. Inspect browser connections and transport state. Open or close each transport for the current daemon while keeping the caller settings.
+- **Connection Status**. Inspect browser connections and tunnel status. Start or stop each tunnel independently.
 - **External Access**. Manage policies for authenticated remote callers, scoped local apps and websites. Each remote connection has its own enablement and expiry. **Selected Workflows** grants exactly the selected list, including an empty list. **Disable All Callers** stops access while retaining provider configuration and individual connection settings.
 
 ---

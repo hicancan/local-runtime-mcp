@@ -135,8 +135,7 @@ func TestUnifiedDaemonSharesOneHostAcrossStdioProxiesAndHotPlugsHTTP(t *testing.
 		t.Fatalf("expected http wire stopped before hot-plug: %+v", status.Tunnels)
 	}
 
-	// Studio bindings request the route, but enabling it requires an explicit
-	// daemon-lifetime permit from the authenticated local admin plane.
+	// Start the HTTP route through authenticated Studio controls.
 	var bootstrap struct{ URL string }
 	if err := transport.AdminRequest(ctx, localAddr, localToken, http.MethodPost, "/admin/ui/bootstrap", nil, &bootstrap); err != nil {
 		t.Fatal(err)
@@ -177,7 +176,7 @@ func TestUnifiedDaemonSharesOneHostAcrossStdioProxiesAndHotPlugsHTTP(t *testing.
 				t.Fatal(err)
 			}
 			w := findWire(status.Tunnels, "http")
-			if w.State == want && w.Required == enabled {
+			if w.State == want && (w.ActiveBindings > 0) == enabled {
 				break
 			}
 			if time.Now().After(expiry) {
@@ -187,18 +186,18 @@ func TestUnifiedDaemonSharesOneHostAcrossStdioProxiesAndHotPlugsHTTP(t *testing.
 		}
 	}
 	setBinding(true, "stopped")
-	if findWire(status.Tunnels, "http").Permitted {
-		t.Fatal("editing the Studio binding implicitly permitted its transport")
+	if findWire(status.Tunnels, "http").Enabled {
+		t.Fatal("editing the Studio binding started its transport")
 	}
-	if err := transport.AdminRequest(ctx, localAddr, clientToken, http.MethodPost, "/admin/tunnels/permit", map[string]any{"names": []string{"http"}}, nil); err == nil {
-		t.Fatal("a scoped local-client credential added a transport permit")
+	if err := transport.AdminRequest(ctx, localAddr, clientToken, http.MethodPost, "/admin/tunnels/start", map[string]any{"names": []string{"http"}}, nil); err == nil {
+		t.Fatal("a scoped local-client credential started a transport")
 	}
-	var permitted DaemonStatus
-	if err := transport.AdminRequest(ctx, localAddr, localToken, http.MethodPost, "/admin/tunnels/permit", map[string]any{"names": []string{"http"}}, &permitted); err != nil {
+	var requested DaemonStatus
+	if err := transport.AdminRequest(ctx, localAddr, localToken, http.MethodPost, "/admin/tunnels/start", map[string]any{"names": []string{"http"}}, &requested); err != nil {
 		t.Fatal(err)
 	}
-	if w := findWire(permitted.Tunnels, "http"); !w.Permitted || !w.Required {
-		t.Fatalf("permit API status lost permission or binding demand: %+v", w)
+	if w := findWire(requested.Tunnels, "http"); !w.Enabled || w.ActiveBindings != 1 {
+		t.Fatalf("start API status lost the switch or binding count: %+v", w)
 	}
 	setBinding(true, "active")
 
@@ -239,7 +238,7 @@ func TestUnifiedDaemonSharesOneHostAcrossStdioProxiesAndHotPlugsHTTP(t *testing.
 	check(http.MethodGet, "http://"+publicAddr+"/capabilities", clientToken, http.StatusNotFound)
 	check(http.MethodGet, "http://"+publicAddr+"/admin/status", localToken, http.StatusNotFound)
 
-	putPermit := func(body map[string]any, csrf bool, want int) {
+	putTunnel := func(body map[string]any, csrf bool, want int) {
 		t.Helper()
 		raw, _ := json.Marshal(body)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+localAddr+"/ui/api/tunnels/set", bytes.NewReader(raw))
@@ -259,21 +258,24 @@ func TestUnifiedDaemonSharesOneHostAcrossStdioProxiesAndHotPlugsHTTP(t *testing.
 			t.Fatalf("transport update returned %d, expected %d", resp.StatusCode, want)
 		}
 	}
-	putPermit(map[string]any{"name": "http", "enabled": false}, false, http.StatusForbidden)
-	putPermit(map[string]any{"name": "http"}, true, http.StatusBadRequest)
-	putPermit(map[string]any{"name": "http", "enabled": false}, true, http.StatusOK)
+	putTunnel(map[string]any{"name": "http", "enabled": false}, false, http.StatusForbidden)
+	putTunnel(map[string]any{"name": "http"}, true, http.StatusBadRequest)
+	putTunnel(map[string]any{"name": "http", "enabled": false}, true, http.StatusOK)
 	setBinding(true, "stopped")
-	if status.PID != daemonPID || status.AttachedStdio != 2 || findWire(status.Tunnels, "http").Permitted {
-		t.Fatalf("withdrawing the permit affected the daemon instead of the transport: %+v", status)
-	}
-	putPermit(map[string]any{"name": "http", "enabled": true}, true, http.StatusOK)
-	setBinding(true, "active")
-	if status.PID != daemonPID || status.AttachedStdio != 2 || !findWire(status.Tunnels, "http").Permitted {
-		t.Fatalf("restoring the permit affected the daemon instead of the transport: %+v", status)
+	if status.PID != daemonPID || status.AttachedStdio != 2 || findWire(status.Tunnels, "http").Enabled {
+		t.Fatalf("stopping HTTP affected the daemon or failed to change the switch: %+v", status)
 	}
 	setBinding(false, "stopped")
-	if w := findWire(status.Tunnels, "http"); w.State != "stopped" || !w.Permitted || status.AttachedStdio != 2 {
-		t.Fatalf("unexpected status after hot-unplug: %+v", status)
+	putTunnel(map[string]any{"name": "http", "enabled": true}, true, http.StatusOK)
+	setBinding(false, "active")
+	if status.PID != daemonPID || status.AttachedStdio != 2 || !findWire(status.Tunnels, "http").Enabled {
+		t.Fatalf("starting HTTP affected the daemon or failed to change the switch: %+v", status)
+	}
+	check(http.MethodPost, "http://"+publicAddr+"/mcp", publicToken, http.StatusUnauthorized)
+	setBinding(true, "active")
+	setBinding(false, "active")
+	if w := findWire(status.Tunnels, "http"); w.State != "active" || !w.Enabled || status.AttachedStdio != 2 {
+		t.Fatalf("removing the last grant changed transport state: %+v", status)
 	}
 }
 

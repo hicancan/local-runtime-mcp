@@ -23,12 +23,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// TunnelStatus combines connector configuration, demand, and local adapter state.
+// TunnelStatus combines connector configuration, requested state, and local adapter state.
 type TunnelStatus struct {
 	Name           string     `json:"name"`
 	Configured     bool       `json:"configured"`
-	Permitted      bool       `json:"permitted"`
-	Required       bool       `json:"required"`
+	Enabled        bool       `json:"enabled"`
 	ActiveBindings int        `json:"active_bindings"`
 	State          string     `json:"state"`
 	Address        string     `json:"address,omitempty"`

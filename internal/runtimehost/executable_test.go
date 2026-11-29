@@ -191,7 +191,7 @@ func TestExecutableStdio(t *testing.T) {
 	}
 }
 
-// TestExecutableDetachedDaemonLifecycle verifies binding-driven routes on the compiled daemon.
+// TestExecutableDetachedDaemonLifecycle verifies tunnel hot-plug on the compiled daemon.
 func TestExecutableDetachedDaemonLifecycle(t *testing.T) {
 	srcExe := os.Getenv("LOCAL_RUNTIME_MCP_EXECUTABLE")
 	if srcExe == "" {
@@ -325,7 +325,7 @@ func TestExecutableDetachedDaemonLifecycle(t *testing.T) {
 	if !st1.Running || st1.Daemon.PID != started.Daemon.PID || st1.Daemon.AttachedStdio != 2 {
 		t.Fatalf("unexpected initial daemon status: %+v", st1)
 	}
-	wire := func(wantName string, wantPermitted bool, wantState string, wantBindings int) {
+	wire := func(wantName string, wantEnabled bool, wantState string, wantBindings int) {
 		t.Helper()
 		deadline := time.Now().Add(4 * time.Second)
 		for {
@@ -333,8 +333,7 @@ func TestExecutableDetachedDaemonLifecycle(t *testing.T) {
 				Tunnels []struct {
 					Name           string `json:"name"`
 					State          string `json:"state"`
-					Required       bool   `json:"required"`
-					Permitted      bool   `json:"permitted"`
+					Enabled        bool   `json:"enabled"`
 					ActiveBindings int    `json:"active_bindings"`
 				} `json:"tunnels"`
 				RemoteGrants json.RawMessage `json:"remote_grants"`
@@ -346,13 +345,12 @@ func TestExecutableDetachedDaemonLifecycle(t *testing.T) {
 				t.Fatal("tunnel status included caller access configuration")
 			}
 			for _, t := range snapshot.Tunnels {
-				if t.Name == wantName && t.State == wantState && t.Permitted == wantPermitted &&
-					t.Required == (wantBindings > 0) && t.ActiveBindings == wantBindings {
+				if t.Name == wantName && t.State == wantState && t.Enabled == wantEnabled && t.ActiveBindings == wantBindings {
 					return
 				}
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("expected %s permit=%t state=%s bindings=%d; got %+v", wantName, wantPermitted, wantState, wantBindings, snapshot.Tunnels)
+				t.Fatalf("expected %s enabled=%t state=%s bindings=%d; got %+v", wantName, wantEnabled, wantState, wantBindings, snapshot.Tunnels)
 			}
 			time.Sleep(30 * time.Millisecond)
 		}
@@ -362,21 +360,17 @@ func TestExecutableDetachedDaemonLifecycle(t *testing.T) {
 		_ = conn.Close()
 		t.Fatal("plain start exposed a remote HTTP listener")
 	}
-	permit := start("http", "cloudflare", "http")
-	if permit.Started || permit.Daemon.PID != started.Daemon.PID {
-		t.Fatalf("adding permits unexpectedly started a daemon: %+v", permit)
+	hotplug := start("http", "http")
+	if hotplug.Started || hotplug.Daemon.PID != started.Daemon.PID {
+		t.Fatalf("starting HTTP unexpectedly replaced the daemon: %+v", hotplug)
 	}
 	wire("http", true, "active", 1)
-	wire("cloudflare", true, "stopped", 0)
-	if add := start("openai"); add.Started || add.Daemon.PID != started.Daemon.PID {
-		t.Fatalf("adding a second permit unexpectedly started a daemon: %+v", add)
-	}
 	if plain := start(); plain.Started || plain.Daemon.PID != started.Daemon.PID {
 		t.Fatalf("plain start unexpectedly replaced the running daemon: %+v", plain)
 	}
 	wire("http", true, "active", 1)
-	wire("cloudflare", true, "stopped", 0)
-	wire("openai", true, "stopped", 0)
+	wire("cloudflare", false, "stopped", 0)
+	wire("openai", false, "stopped", 0)
 
 	if err := first.Close(); err != nil {
 		t.Fatalf("close first stdio: %v", err)
@@ -474,7 +468,7 @@ func TestExecutableDetachedDaemonLifecycle(t *testing.T) {
 		t.Fatalf("ui bootstrap auth failed: status=%d loc=%q", uiResp.StatusCode, uiResp.Header.Get("Location"))
 	}
 
-	// HTTP has a permit and binding. Change policy and verify through its credential.
+	// Change the binding's policy and verify through its credential.
 	runCLI("grant", "remote", "fixture", "--mode", "read_only")
 
 	httpClient := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 5 * time.Second}
@@ -533,7 +527,8 @@ func TestExecutableDetachedDaemonLifecycle(t *testing.T) {
 	checkRemote(httpToken, http.StatusUnauthorized)
 	checkRemote(secondToken, http.StatusOK)
 	setBinding("bearer:fixture2", false)
-	wire("http", true, "stopped", 0)
+	wire("http", true, "active", 0)
+	checkRemote(secondToken, http.StatusUnauthorized)
 	var finalStatus struct {
 		Daemon struct {
 			PID int `json:"pid"`
@@ -557,7 +552,7 @@ func TestExecutableDetachedDaemonLifecycle(t *testing.T) {
 
 	explicit := start("http")
 	if !explicit.Started || explicit.Daemon.PID == restarted.Daemon.PID {
-		t.Fatalf("expected an explicitly permitted fresh daemon: %+v", explicit)
+		t.Fatalf("expected HTTP startup on a new daemon: %+v", explicit)
 	}
 	wire("http", true, "active", 1)
 	checkRemote(httpToken, http.StatusOK)

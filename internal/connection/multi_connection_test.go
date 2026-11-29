@@ -39,7 +39,7 @@ func TestExplicitLocalTransportSelection(t *testing.T) {
 	}
 }
 
-func TestBindingDemandControlsIngress(t *testing.T) {
+func TestTunnelsStartAndStopIndependentlyOfCallerGrants(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	cfg := config.Default()
@@ -98,16 +98,16 @@ func TestBindingDemandControlsIngress(t *testing.T) {
 		}
 	}
 	manager.Start()
-	await := func(name, state string, needed bool, bindings int) runtimehost.TunnelStatus {
+	await := func(name, state string, enabled bool, bindings int) runtimehost.TunnelStatus {
 		t.Helper()
 		deadline := time.Now().Add(3 * time.Second)
 		for {
 			w := findWire(manager.Status(), name)
-			if w.State == state && w.Required == needed && w.ActiveBindings == bindings {
+			if w.State == state && w.Enabled == enabled && w.ActiveBindings == bindings {
 				return w
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("%s did not reach state=%s required=%v bindings=%d: %+v", name, state, needed, bindings, w)
+				t.Fatalf("%s did not reach state=%s enabled=%v bindings=%d: %+v", name, state, enabled, bindings, w)
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
@@ -118,23 +118,20 @@ func TestBindingDemandControlsIngress(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	before := await("cloudflare", "stopped", true, 2)
-	if before.Permitted || await("http", "stopped", true, 0).Permitted {
-		t.Fatal("daemon started with remote permits")
+	await("cloudflare", "stopped", false, 2)
+	await("http", "stopped", false, 0)
+	if err := manager.Enable([]string{"cloudflare", "unexpected"}); err == nil {
+		t.Fatal("invalid tunnel list accepted")
 	}
-	if err := manager.Permit([]string{"cloudflare", "unexpected"}); err == nil {
-		t.Fatal("invalid permit list accepted")
+	await("cloudflare", "stopped", false, 2)
+	if err := manager.SetEnabled("http", true); err == nil {
+		t.Fatal("Cloudflare origin exposed a separate operator switch")
 	}
-	if findWire(manager.Status(), "cloudflare").Permitted {
-		t.Fatal("invalid permit request partially applied")
-	}
-	if err := manager.Permit([]string{"cloudflare"}); err != nil {
+	if err := manager.Enable([]string{"cloudflare"}); err != nil {
 		t.Fatal(err)
 	}
 	cf := await("cloudflare", "active", true, 2)
-	if !cf.Permitted || await("http", "active", true, 0).Permitted {
-		t.Fatal("Cloudflare permit did not preserve the HTTP origin as a private dependency")
-	}
+	await("http", "active", true, 0)
 	await("openai", "stopped", false, 0)
 	sharedTTL := int64(2)
 	set("binding", "bearer:first", true, &sharedTTL)
@@ -157,54 +154,63 @@ func TestBindingDemandControlsIngress(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	set("binding", "openai:openai", true, nil)
-	if w := await("openai", "stopped", true, 1); w.Permitted {
-		t.Fatal("enabling a binding implicitly permitted its tunnel")
-	}
-	if err := manager.Permit([]string{"openai"}); err != nil {
+	if err := manager.Enable([]string{"openai"}); err != nil {
 		t.Fatal(err)
 	}
-	await("openai", "starting", true, 1)
+	await("openai", "starting", true, 0)
 	close(openAIReady)
-	await("openai", "active", true, 1)
-	set("binding", "openai:openai", false, nil)
-	<-stopped
+	started := await("openai", "active", true, 0)
+	openAIIdentity := transport.RemoteIdentity{Kind: config.RemoteOpenAI, Channel: "openai", Subject: "openai"}
+	if _, ok := manager.authorizeRemote(openAIIdentity); ok {
+		t.Fatal("starting an unbound OpenAI transport granted caller access")
+	}
 	set("binding", "openai:openai", true, nil)
+	if w := await("openai", "active", true, 1); !w.StartedAt.Equal(*started.StartedAt) {
+		t.Fatal("enabling a caller binding restarted OpenAI")
+	}
+	if _, ok := manager.authorizeRemote(openAIIdentity); !ok {
+		t.Fatal("enabling a binding did not grant the configured caller access")
+	}
+	if err := manager.SetEnabled("openai", false); err != nil {
+		t.Fatal(err)
+	}
+	<-stopped
+	if err := manager.SetEnabled("openai", true); err != nil {
+		t.Fatal(err)
+	}
 	await("openai", "stopping", true, 1)
 	if openAIStarts.Load() != 1 {
 		t.Fatal("started a replacement before the previous provider exited")
 	}
 	release <- struct{}{}
 	openAI := await("openai", "active", true, 1)
-	if err := manager.SetPermit("cloudflare", false); err != nil {
+	if err := manager.SetEnabled("cloudflare", false); err != nil {
 		t.Fatal(err)
 	}
 	cfIdentity := transport.RemoteIdentity{Kind: "bearer", Channel: "cloudflare", Subject: strings.Repeat("y", 32)}
 	if _, ok := manager.authorizeRemote(cfIdentity); ok {
-		t.Fatal("withdrawing a permit admitted a new request before shutdown")
+		t.Fatal("stopping a tunnel admitted a new request before shutdown")
 	}
-	if w := await("cloudflare", "stopped", true, 1); w.Permitted {
-		t.Fatal("Cloudflare permit still shown after withdrawal")
-	}
-	await("http", "stopped", true, 0)
+	await("cloudflare", "stopped", false, 1)
+	await("http", "stopped", false, 0)
 	if w := await("openai", "active", true, 1); !w.StartedAt.Equal(*openAI.StartedAt) {
 		t.Fatal("withdrawing Cloudflare disturbed OpenAI")
 	}
-	if err := manager.SetPermit("cloudflare", true); err != nil {
+	if err := manager.SetEnabled("cloudflare", true); err != nil {
 		t.Fatal(err)
 	}
 	cf = await("cloudflare", "active", true, 1)
 	if _, ok := manager.authorizeRemote(cfIdentity); !ok {
-		t.Fatal("restoring Cloudflare permit did not preserve caller bindings")
+		t.Fatal("restarting Cloudflare did not preserve caller bindings")
 	}
-	if err := manager.SetPermit("openai", false); err != nil {
+	if err := manager.SetEnabled("openai", false); err != nil {
 		t.Fatal(err)
 	}
-	await("openai", "stopped", true, 1)
+	await("openai", "stopped", false, 1)
 	if w := await("cloudflare", "active", true, 1); !w.StartedAt.Equal(*cf.StartedAt) {
 		t.Fatal("withdrawing OpenAI disturbed Cloudflare")
 	}
-	if err := manager.SetPermit("openai", true); err != nil {
+	if err := manager.SetEnabled("openai", true); err != nil {
 		t.Fatal(err)
 	}
 	await("openai", "active", true, 1)
@@ -214,19 +220,35 @@ func TestBindingDemandControlsIngress(t *testing.T) {
 	}
 	await("cloudflare", "active", true, 1)
 	set("binding", "openai:openai", false, nil)
+	await("openai", "error", true, 0)
+	if err := manager.SetEnabled("openai", false); err != nil {
+		t.Fatal(err)
+	}
 	await("openai", "stopped", false, 0)
 
 	ttl := int64(1)
 	set("remote", "other", true, &ttl)
+	await("cloudflare", "active", true, 0)
+	await("http", "active", true, 0)
+	if _, ok := manager.authorizeRemote(cfIdentity); ok {
+		t.Fatal("expired binding still authorized on a running tunnel")
+	}
+	if err := manager.SetEnabled("cloudflare", false); err != nil {
+		t.Fatal(err)
+	}
 	await("cloudflare", "stopped", false, 0)
 	await("http", "stopped", false, 0)
 	conn, err := net.DialTimeout("tcp", cfg.HTTP.Listen, 200*time.Millisecond)
 	if err == nil {
 		conn.Close()
-		t.Fatal("expiry left the Cloudflare loopback HTTP port open")
+		t.Fatal("stopping Cloudflare left the loopback HTTP port open")
 	}
 	permanent := int64(0)
 	set("binding", "bearer:first", true, &permanent)
+	await("cloudflare", "stopped", false, 1)
+	if err := manager.SetEnabled("cloudflare", true); err != nil {
+		t.Fatal(err)
+	}
 	await("cloudflare", "active", true, 1)
 	await("http", "active", true, 0)
 
@@ -245,12 +267,12 @@ func TestBindingDemandControlsIngress(t *testing.T) {
 	restarted.Start()
 	defer restarted.Close()
 	for _, w := range restarted.Status() {
-		if w.State != "stopped" || w.Permitted {
-			t.Fatalf("daemon restart leaked permit: %+v", w)
+		if w.State != "stopped" || w.Enabled {
+			t.Fatalf("daemon restart leaked enabled transport: %+v", w)
 		}
 	}
-	if w := findWire(restarted.Status(), "cloudflare"); !w.Required || w.ActiveBindings != 1 {
-		t.Fatalf("restarting permit state changed caller grants: %+v", w)
+	if w := findWire(restarted.Status(), "cloudflare"); w.ActiveBindings != 1 {
+		t.Fatalf("restarting changed caller grants: %+v", w)
 	}
 }
 

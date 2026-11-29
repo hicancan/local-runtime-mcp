@@ -225,7 +225,7 @@ func TestUnifiedExternalAccessModel(t *testing.T) {
 	if _, err := host.SetAccess(AccessUpdate{Kind: "binding", ID: "bearer:bearer-1", Enabled: &enabled}); err != nil {
 		t.Fatal(err)
 	}
-	if d := host.IngressDemand(time.Now()); d.Channels["http"] != 1 {
+	if d := host.RemoteAccessStatus(time.Now()); d.BindingCounts["http"] != 1 {
 		t.Fatalf("enabled binding did not request HTTP: %+v", d)
 	}
 	if _, err := host.SetAccess(AccessUpdate{Kind: "binding", ID: "bearer:bearer-1", Enabled: &disabled}); err != nil {
@@ -251,7 +251,7 @@ func TestUnifiedExternalAccessModel(t *testing.T) {
 		t.Fatalf("local app grant changed incorrectly: %+v", clients)
 	}
 	snap, err = host.DisconnectAllExternal()
-	if err != nil || snap.ActiveExternal != 0 || len(host.IngressDemand(time.Now()).Channels) != 0 {
+	if err != nil || snap.ActiveExternal != 0 || len(host.RemoteAccessStatus(time.Now()).BindingCounts) != 0 {
 		t.Fatalf("disabling callers must withdraw all ingress demand: %+v (%v)", snap, err)
 	}
 	if snap.Entries[0].Bindings[0].Enabled {

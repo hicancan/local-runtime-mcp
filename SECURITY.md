@@ -19,7 +19,7 @@ Local and remote clients share one running host. Tunnel configuration grants the
 | Browser bridge | Authenticated loopback connection with extension instance and generation checks. The bridge relays the real sender origin for website SDK calls. |
 | Scoped local app | An independent app token grants selected workflows on the owner loopback listener. |
 
-Plain `lrmcp start` and auto-start through local stdio launch a local-only daemon. Remote access requires an explicit runtime permit and at least one enabled, unexpired caller and binding. Add or withdraw one transport's permit in Studio's **Connection Status**. The owner can also add permits with `lrmcp start --tunnel`. Cloudflare and OpenAI have separate permits and can run together. Transport permits end when the daemon stops, and changing a permit preserves the persistent caller policies and bindings.
+Plain `lrmcp start` and auto-start through local stdio launch a local-only daemon. Start and stop configured tunnels in Studio's **Connection Status**. The owner can also start tunnels with `lrmcp start --tunnel`. Requests through a running tunnel still require an enabled, unexpired caller and binding. Cloudflare and OpenAI can run concurrently. Stopping the daemon stops its tunnels.
 
 Granting several bindings to one caller gives them the same tool policy. Workflow-only grants allow the selected names. Desktop control IDs, process session IDs, and browser handles coordinate work within the host account. Use distinct accounts or machines for separate trust boundaries.
 

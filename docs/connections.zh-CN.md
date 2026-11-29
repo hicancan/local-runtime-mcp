@@ -14,19 +14,19 @@
 
 `lrmcp start` 默认启动仅本机可用的守护进程。在本机 MCP 客户端的设置中，将 `lrmcp serve --transport stdio --agent workstation` 配为启动命令。客户端自动拉起的守护进程也只提供本机服务。
 
-在 `local-runtime-mcp.yaml` 中配置服务商，到 Studio 的「外部接入」添加或启用对应绑定，再到「连接状态」允许或关闭本次运行的通道。关闭通道时会保留调用方和绑定设置。Cloudflare 和 OpenAI 可以同时运行。也可以用下列命令在启动时授予许可，或向已运行的守护进程追加许可。
+在 `local-runtime-mcp.yaml` 中配置服务商后，到 Studio 的「连接状态」启动或停止隧道。Cloudflare 和 OpenAI 可以同时运行。在「外部接入」中管理调用方及接入绑定，决定哪些调用方能通过相应隧道访问。
 
 ```powershell
-# 只允许 Cloudflare
+# 启动 Cloudflare
 ./lrmcp.exe start --tunnel cloudflare
 
-# 为当前守护进程同时许可两条通道
+# 同时启动两条隧道
 ./lrmcp.exe start --tunnel cloudflare --tunnel openai
 ```
 
-`--tunnel` 可选 `cloudflare`、`openai` 或 `http`，可重复传入。命令会给正在运行的守护进程追加许可，无需重启。一条通道既有许可，又有启用且未过期的调用方和接入绑定时才会启动。最后一条有效绑定停用或过期后关闭该通道，本机客户端继续运行。
+`--tunnel` 可选 `cloudflare`、`openai` 或 `http`，可重复传入。即使有效接入为零，指定的隧道也会启动。远端请求仍须有启用且未过期的调用方及绑定。启停隧道时，本机客户端继续运行。
 
-「连接状态」显示服务商配置要求、本次运行的通道许可、接入需求和实际状态。要单独关闭某条通道，可在此操作，守护进程继续运行。Cloudflare 转发到本机回环源站，默认是 `127.0.0.1:9316`。OpenAI 使用独立的私有回环端点。`lrmcp stop` 会停止守护进程并清除全部进程许可。Windows 登录计划任务只需配置 `start --tunnel cloudflare` 即可恢复 Cloudflare。
+「连接状态」显示服务商配置要求、有效接入数量和隧道状态。Cloudflare 转发到本机回环源站，默认是 `127.0.0.1:9316`。OpenAI 使用独立的私有回环端点。`lrmcp stop` 会停止守护进程及其隧道。Windows 登录计划任务只需配置 `start --tunnel cloudflare` 即可恢复 Cloudflare。
 
 升级尚未使用调用方清单的旧配置时，原有凭据和权限会转换成停用的绑定。在「外部接入」启用需要的连接。已有调用方清单的配置会保留各条绑定的启停状态。
 
@@ -54,7 +54,7 @@
    ./lrmcp.exe setup oauth --client-name workstation --redirect-uri "https://<client-host>/<oauth-callback>"
    ```
 
-4. 守护进程已经运行时，重启以加载注册信息。到「外部接入」将注册项分配给调用方并启用绑定，到「连接状态」允许 Cloudflare，也可执行 `lrmcp start --tunnel cloudflare`。将生成的 Client ID 与 Secret 填入客户端，在 lrmcp 的同意页核对主机名与客户端身份，输入所有者批准密钥。
+4. 守护进程已经运行时，重启以加载注册信息。到「外部接入」将注册项分配给调用方并启用绑定，到「连接状态」启动 Cloudflare，也可执行 `lrmcp start --tunnel cloudflare`。将生成的 Client ID 与 Secret 填入客户端，在 lrmcp 的同意页核对主机名与客户端身份，输入所有者批准密钥。
 5. 用该调用方权限允许的一个工具验证连接。
 
 命名令牌可接入与 OAuth 相同的 HTTP 网关。在 Studio 可以在线签发，也可以执行 `lrmcp setup remote-token --id worker-ro --read-only`。命令行新建的绑定默认停用。在已有守护进程运行的情况下，重启加载后到「外部接入」启用。客户端通过 `Authorization: Bearer <token>` 发送，签发输出留在本机保管。
