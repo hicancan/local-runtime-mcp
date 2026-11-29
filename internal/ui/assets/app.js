@@ -116,13 +116,15 @@
       httpConfig: '远程 HTTP 监听地址由本机配置提供。',
       tunnelConfigKey: '配置项',
       tunActive: '运行中',
-      tunNotPermitted: '本次运行未开放',
+      tunNotPermitted: '待启动',
       tunStarting: '启动中',
       tunStopping: '关闭中',
       tunStopped: '已停止',
       tunError: '故障',
       tunnelDemand: (n) => `${n} 条有效接入`,
-      permitTunnelHint: '允许本次运行使用此通道',
+      tunnelRun: '本次运行',
+      startTunnel: (name) => `启动 ${name}`,
+      tunnelUpdated: '通道设置已应用',
       accessActive: '已启用',
       accessStopped: '已停用',
       accessExpired: '已过期',
@@ -255,13 +257,15 @@
       httpConfig: 'The remote HTTP listener address is set in local configuration.',
       tunnelConfigKey: 'Config Keys',
       tunActive: 'Running',
-      tunNotPermitted: 'Not enabled for this run',
+      tunNotPermitted: 'Awaiting start',
       tunStarting: 'Starting',
       tunStopping: 'Stopping',
       tunStopped: 'Stopped',
       tunError: 'Error',
       tunnelDemand: (n) => `${n} active ${n === 1 ? 'connection' : 'connections'}`,
-      permitTunnelHint: 'Allow this channel for this daemon run',
+      tunnelRun: 'This run',
+      startTunnel: (name) => `Start ${name}`,
+      tunnelUpdated: 'Tunnel setting applied',
       accessActive: 'Enabled',
       accessStopped: 'Disabled',
       accessExpired: 'Expired',
@@ -1210,6 +1214,10 @@
             el('span', {}, [channelName(binding.channel), auth, accessState(binding), wire && tunnelState(wire)].filter(Boolean).join(' · ')),
           ),
           el('div', { class: 'binding-actions' },
+            entry.enabled && binding.enabled && wire?.configured && !wire.permitted ? el('button', {
+              type: 'button', class: 'btn primary',
+              onClick: () => void changeTunnel(wire.name, true),
+            }, t('startTunnel', channelName(wire.name))) : null,
             makeSwitch(binding.enabled, enabled => update({
               enabled, ttl_seconds: enabled && binding.state === 'expired' ? 0 : undefined,
             }), false, title),
@@ -1353,13 +1361,14 @@
         el('div', { class: 'binding-actions' },
           el('span', { class: 'muted-text' }, t('tunnelDemand', wire.active_bindings || 0)),
           el('span', { class: `pill ${running ? 'ok' : ''}` }, tunnelState(wire)),
+          el('div', { class: 'binding-actions' },
+            el('span', { class: 'muted-text' }, t('tunnelRun')),
+            makeSwitch(wire.permitted, enabled => void changeTunnel(wire.name, enabled), !wire.configured && !wire.permitted, label),
+          ),
         ),
       ),
       wire.address ? el('code', {}, wire.address) : null,
       el('p', { class: 'card-desc' }, t(`${wire.name}Config`)),
-      wire.configured && !wire.permitted
-        ? el('div', { class: 'binding-meta' }, el('span', {}, t('permitTunnelHint')), el('code', {}, `lrmcp start --tunnel ${wire.name}`))
-        : null,
       keys ? el('div', { class: 'binding-meta' }, el('span', {}, t('tunnelConfigKey')), el('code', {}, keys)) : null,
       wire.last_error ? el('div', { class: 'code-box err-box' }, wire.last_error) : null,
     );
@@ -1638,14 +1647,14 @@
     } catch (err) { showToast(err.message); }
   }
 
-  async function changeAccess(path, body, raiseError = false) {
+  async function updateAccessSnapshot(url, body, message, raiseError = false) {
     if (state.accessBusy) return null;
     state.accessBusy = true;
     state.accessRevision++;
     try {
-      const res = await apiPost(`/ui/api/access/${path}`, body);
+      const res = await apiPost(url, body);
       state.access = res.access;
-      showToast(t('toastSaved'));
+      showToast(t(message));
       return res;
     } catch (err) {
       if (raiseError) throw err;
@@ -1661,6 +1670,8 @@
     }
   }
 
+  const changeAccess = (path, body, raiseError) => updateAccessSnapshot(`/ui/api/access/${path}`, body, 'toastSaved', raiseError);
+  const changeTunnel = (name, enabled) => updateAccessSnapshot('/ui/api/tunnels/set', { name, enabled }, 'tunnelUpdated');
   const toggleAccess = (update) => changeAccess('set', update);
   const removeAccessEntry = (kind, id) => changeAccess('remove', { kind, id });
   const disconnectAllExternal = () => changeAccess('disconnect_all', {});

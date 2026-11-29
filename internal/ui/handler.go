@@ -61,6 +61,7 @@ type Backend struct {
 	Status                func(ctx context.Context) StatusSnapshot
 	AccessSnapshot        func() runtimehost.AccessSnapshot
 	SetAccess             func(upd runtimehost.AccessUpdate) (runtimehost.AccessSnapshot, error)
+	SetTunnelPermit       func(name string, enabled bool) (runtimehost.AccessSnapshot, error)
 	AddRemoteCaller       func(runtimehost.AddRemoteCaller) (runtimehost.AccessSnapshot, error)
 	AddRemoteBinding      func(runtimehost.AddRemoteBinding) (runtimehost.AccessSnapshot, string, error)
 	RemoveRemoteAccess    func(kind, id string) (runtimehost.AccessSnapshot, error)
@@ -598,7 +599,28 @@ func (s *Studio) registerRoutes() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "remote": st, "workflows": s.backend.ManageWorkflows()})
 	})
 
-	// --- Unified External Access Control (Websites + Tunnels + Tokens + Local Clients) ---
+	s.mux.HandleFunc("POST /ui/api/tunnels/set", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name    string `json:"name"`
+			Enabled *bool  `json:"enabled"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil || req.Name == "" || req.Enabled == nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "A transport name and enabled boolean are required.")
+			return
+		}
+		if s.backend.SetTunnelPermit == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Transport controls are unavailable.")
+			return
+		}
+		snap, err := s.backend.SetTunnelPermit(req.Name, *req.Enabled)
+		if err != nil {
+			writeJSONError(w, http.StatusUnprocessableEntity, "transport_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "access": snap})
+	})
+
+	// --- External caller and binding access ---
 
 	s.mux.HandleFunc("GET /ui/api/access", func(w http.ResponseWriter, _ *http.Request) {
 		if s.backend.AccessSnapshot == nil {

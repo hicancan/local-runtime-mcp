@@ -186,7 +186,7 @@ The first `stdio` client automatically spawns a local-only daemon if needed and 
 
 ## Remote Tunnels & OAuth
 
-`lrmcp start` starts a local-only daemon. For remote access, configure the provider in `local-runtime-mcp.yaml`, permit the route for this daemon with `--tunnel`, and enable a caller and its connection in **Studio → External Access**. A permitted route starts when its first enabled, unexpired binding needs it and closes when its last eligible binding is disabled or expires.
+Plain `lrmcp start` launches a local-only daemon. For remote access, configure the provider in `local-runtime-mcp.yaml` and enable a caller and its connection in **Studio → External Access**. In **Connection Status**, permit or close each transport for the current daemon. Cloudflare and OpenAI can run together, and changing either one's permit preserves caller bindings and policies. A permitted route starts when an enabled, unexpired binding needs it and closes when its last eligible binding is disabled or expires.
 
 ```powershell
 ./lrmcp.exe start --tunnel cloudflare
@@ -231,7 +231,7 @@ See [docs/connections.md](docs/connections.md) for step-by-step OpenAI, Cloudfla
 ## Workflows & External Access
 
 - **Workflows**. Save a reusable script through `workflows.save` or Studio. Each workflow is a `<namespace>/<action>.{json,js}` pair with declared runtime scopes. Studio offers enablement, source paths, per-workflow Git history, diffs and rollback. Point `workflows.directory` at a standalone Git repository. Import all or selected workflows from another repository, and bind a private remote to sync your own library. Identical imports are skipped and content conflicts leave the local library intact.
-- **Connection Status**. Inspect browser connections, provider requirements, daemon permits, binding demand, and transport state.
+- **Connection Status**. Inspect browser connections and transport state. Open or close each transport for the current daemon while keeping the caller settings.
 - **External Access**. Manage policies for authenticated remote callers, scoped local apps and websites. Each remote connection has its own enablement and expiry. **Selected Workflows** grants exactly the selected list, including an empty list. **Disable All Callers** stops access while retaining provider configuration and individual connection settings.
 
 ---

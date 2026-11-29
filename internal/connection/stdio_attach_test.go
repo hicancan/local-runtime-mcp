@@ -130,6 +130,7 @@ func TestUnifiedDaemonSharesOneHostAcrossStdioProxiesAndHotPlugsHTTP(t *testing.
 	if status.AttachedStdio != 2 {
 		t.Fatalf("expected 2 attached stdio clients, got %d", status.AttachedStdio)
 	}
+	daemonPID := status.PID
 	if findWire(status.Tunnels, "http").State != "stopped" {
 		t.Fatalf("expected http wire stopped before hot-plug: %+v", status.Tunnels)
 	}
@@ -238,6 +239,38 @@ func TestUnifiedDaemonSharesOneHostAcrossStdioProxiesAndHotPlugsHTTP(t *testing.
 	check(http.MethodGet, "http://"+publicAddr+"/capabilities", clientToken, http.StatusNotFound)
 	check(http.MethodGet, "http://"+publicAddr+"/admin/status", localToken, http.StatusNotFound)
 
+	putPermit := func(body map[string]any, csrf bool, want int) {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+localAddr+"/ui/api/tunnels/set", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if csrf {
+			req.Header.Set("X-LRMCP-UI", "1")
+		}
+		resp, err := studio.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("transport update returned %d, expected %d", resp.StatusCode, want)
+		}
+	}
+	putPermit(map[string]any{"name": "http", "enabled": false}, false, http.StatusForbidden)
+	putPermit(map[string]any{"name": "http"}, true, http.StatusBadRequest)
+	putPermit(map[string]any{"name": "http", "enabled": false}, true, http.StatusOK)
+	setBinding(true, "stopped")
+	if status.PID != daemonPID || status.AttachedStdio != 2 || findWire(status.Tunnels, "http").Permitted {
+		t.Fatalf("withdrawing the permit affected the daemon instead of the transport: %+v", status)
+	}
+	putPermit(map[string]any{"name": "http", "enabled": true}, true, http.StatusOK)
+	setBinding(true, "active")
+	if status.PID != daemonPID || status.AttachedStdio != 2 || !findWire(status.Tunnels, "http").Permitted {
+		t.Fatalf("restoring the permit affected the daemon instead of the transport: %+v", status)
+	}
 	setBinding(false, "stopped")
 	if w := findWire(status.Tunnels, "http"); w.State != "stopped" || !w.Permitted || status.AttachedStdio != 2 {
 		t.Fatalf("unexpected status after hot-unplug: %+v", status)
