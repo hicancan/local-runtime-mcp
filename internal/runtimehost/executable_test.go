@@ -191,9 +191,8 @@ func TestExecutableStdio(t *testing.T) {
 	}
 }
 
-// TestExecutableDetachedDaemonLifecycleAndHotPlug verifies the unified daemon
-// end-to-end against the real compiled binary.
-func TestExecutableDetachedDaemonLifecycleAndHotPlug(t *testing.T) {
+// TestExecutableDetachedDaemonLifecycle verifies binding-driven routes on the compiled daemon.
+func TestExecutableDetachedDaemonLifecycle(t *testing.T) {
 	srcExe := os.Getenv("LOCAL_RUNTIME_MCP_EXECUTABLE")
 	if srcExe == "" {
 		t.Skip("set LOCAL_RUNTIME_MCP_EXECUTABLE to a release executable")
@@ -228,9 +227,15 @@ func TestExecutableDetachedDaemonLifecycleAndHotPlug(t *testing.T) {
 	browserAddr := freePort()
 	httpAddr := freePort()
 	httpToken := strings.Repeat("h", 32)
+	secondToken := strings.Repeat("j", 32)
 	cfgYAML := "browser:\n  listen: " + browserAddr + "\n  token: " + strings.Repeat("b", 32) + "\n  disable_auto_cdp: true\n" +
 		"local:\n  listen: " + localAddr + "\n  token: " + strings.Repeat("l", 32) + "\n" +
-		"http:\n  listen: " + httpAddr + "\n  auth: bearer\n  bearer_token: " + httpToken + "\n"
+		"http:\n  listen: " + httpAddr + "\n  auth: bearer\n" +
+		"grants:\n  remote:\n    schema: 1\n    callers:\n      - id: fixture\n        mode: full\n" +
+		"    bindings:\n      - id: bearer:fixture\n        kind: bearer\n        channel: http\n        subject: fixture\n        caller_id: fixture\n" +
+		"        credential_sha256: " + config.RemoteTokenDigest(httpToken) + "\n" +
+		"      - id: bearer:fixture2\n        kind: bearer\n        channel: http\n        subject: fixture2\n        caller_id: fixture\n        disabled: true\n" +
+		"        credential_sha256: " + config.RemoteTokenDigest(secondToken) + "\n"
 	if err := os.WriteFile(filepath.Join(workDir, config.FileName), []byte(cfgYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -298,6 +303,41 @@ func TestExecutableDetachedDaemonLifecycleAndHotPlug(t *testing.T) {
 	if !st1.Running || st1.Daemon.PID <= 0 || st1.Daemon.AttachedStdio != 2 {
 		t.Fatalf("unexpected initial daemon status: %+v", st1)
 	}
+	wire := func(wantRequired bool, wantBindings int) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for {
+			var snapshot struct {
+				Tunnels []struct {
+					Name           string `json:"name"`
+					State          string `json:"state"`
+					Required       bool   `json:"required"`
+					ActiveBindings int    `json:"active_bindings"`
+				} `json:"tunnels"`
+				RemoteGrants json.RawMessage `json:"remote_grants"`
+			}
+			if err := json.Unmarshal(runCLI("tunnel", "status"), &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if snapshot.RemoteGrants != nil {
+				t.Fatal("tunnel status included caller access configuration")
+			}
+			wantState := "stopped"
+			if wantRequired {
+				wantState = "active"
+			}
+			for _, t := range snapshot.Tunnels {
+				if t.Name == "http" && t.State == wantState && t.Required == wantRequired && t.ActiveBindings == wantBindings {
+					return
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("expected route required=%t bindings=%d; got %+v", wantRequired, wantBindings, snapshot.Tunnels)
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+	}
+	wire(true, 1)
 
 	if err := first.Close(); err != nil {
 		t.Fatalf("close first stdio: %v", err)
@@ -395,27 +435,74 @@ func TestExecutableDetachedDaemonLifecycleAndHotPlug(t *testing.T) {
 		t.Fatalf("ui bootstrap auth failed: status=%d loc=%q", uiResp.StatusCode, uiResp.Header.Get("Location"))
 	}
 
-	// Hot-plug HTTP wire + apply read-only grant + verify proc.run rejected over HTTP!
-	runCLI("tunnel", "up", "http")
-	runCLI("grant", "remote", "http", "--read-only")
+	// The active binding started HTTP on daemon launch. Change policy and verify through its credential.
+	runCLI("grant", "remote", "fixture", "--mode", "read_only")
 
 	httpClient := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 5 * time.Second}
 	callBody := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run","arguments":{"title":"blocked write","code":"await proc.run('echo',['no'])"}}}`
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+httpAddr+"/mcp", strings.NewReader(callBody))
-	req.Header.Set("Authorization", "Bearer "+httpToken)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		t.Fatalf("remote HTTP request failed: %v", err)
+	checkRemote := func(token string, want int) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+httpAddr+"/mcp", strings.NewReader(callBody))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			t.Fatalf("remote HTTP request failed: %v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != want || (want == http.StatusOK && !strings.Contains(string(body), "read-only")) {
+			t.Fatalf("remote binding enforcement failed: HTTP %d %s", resp.StatusCode, string(body))
+		}
 	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "read-only") {
-		t.Fatalf("remote read-only enforcement failed: HTTP %d %s", resp.StatusCode, string(body))
-	}
+	checkRemote(httpToken, http.StatusOK)
+	checkRemote(secondToken, http.StatusUnauthorized)
 
-	runCLI("tunnel", "down", "http")
+	setBinding := func(id string, enabled bool) {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"kind": "binding", "id": id, "enabled": enabled})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+localAddr+"/ui/api/access/set", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, cookie := range uiResp.Cookies() {
+			req.AddCookie(cookie)
+		}
+		req.Header.Set("X-LRMCP-UI", "1")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			data, _ := io.ReadAll(resp.Body)
+			t.Fatalf("set binding: HTTP %d %s", resp.StatusCode, data)
+		}
+	}
+	setBinding("bearer:fixture2", true)
+	wire(true, 2)
+	setBinding("bearer:fixture", false)
+	wire(true, 1)
+	checkRemote(httpToken, http.StatusUnauthorized)
+	checkRemote(secondToken, http.StatusOK)
+	setBinding("bearer:fixture2", false)
+	wire(false, 0)
+	var finalStatus struct {
+		Daemon struct {
+			PID int `json:"pid"`
+		} `json:"daemon"`
+	}
+	if err := json.Unmarshal(runCLI("status"), &finalStatus); err != nil || finalStatus.Daemon.PID != st1.Daemon.PID {
+		t.Fatalf("binding changes restarted daemon: %+v %v", finalStatus, err)
+	}
 	_ = second.Close()
 	runCLI("stop")
 }

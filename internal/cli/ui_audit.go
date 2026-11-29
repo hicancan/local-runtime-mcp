@@ -496,7 +496,7 @@ func setupRemoteToken(args []string, stdout, stderr io.Writer, configPath string
 		}
 		slices.Sort(policy.Tools)
 		policy.Tools = slices.Compact(policy.Tools)
-		remote.RegisterRemoteBinding(*id, *id, policy, config.RemoteBinding{Kind: config.RemoteBearer, Channel: cfg.RemoteChannel(), Subject: *id})
+		remote.RegisterRemoteBinding(*id, *id, policy, config.RemoteBinding{Kind: config.RemoteBearer, Channel: cfg.RemoteChannel(), Subject: *id, Disabled: true})
 		idx = len(remote.Bindings) - 1
 	}
 	b := &remote.Bindings[idx]
@@ -514,9 +514,13 @@ func setupRemoteToken(args []string, stdout, stderr io.Writer, configPath string
 	if cfg.HTTP.PublicHost != "" {
 		endpoint = "https://" + cfg.HTTP.PublicHost + "/mcp"
 	}
+	nextStep := "Restart a running daemon to load the credential change. Send Authorization: Bearer <token> to the endpoint."
+	if binding.Disabled {
+		nextStep = "Restart a running daemon to load the credential, then enable the binding in Studio. Keep the one-time token private."
+	}
 	return writeJSON(stdout, map[string]any{
 		"id": *id, "caller_id": binding.CallerID, "token": token, "endpoint": endpoint,
 		"mode": caller.EffectiveMode(), "read_only": caller.ReadOnly || caller.Mode == "read_only", "tools": caller.Tools,
-		"next_step": "Send Authorization: Bearer <token> to the endpoint. Use Studio for live issuance, or restart a running daemon after CLI setup.",
+		"enabled": !binding.Disabled, "next_step": nextStep,
 	})
 }

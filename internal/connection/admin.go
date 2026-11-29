@@ -289,39 +289,6 @@ func newAdminHandler(
 		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "disconnected": disconnected})
 	})
 
-	mux.HandleFunc("POST /admin/tunnels/up", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Name       string `json:"name"`
-			TTLSeconds int64  `json:"ttl_seconds"`
-		}
-		if err := decodeAdminJSON(w, r, &req); err != nil || req.Name == "" || req.TTLSeconds < 0 {
-			writeAdminError(w, http.StatusBadRequest, "invalid_request", "Provide a wire name (openai, cloudflare, or http) and non-negative ttl_seconds.")
-			return
-		}
-		tunnels, err := ingress.Up(req.Name, time.Duration(req.TTLSeconds)*time.Second)
-		if err != nil {
-			writeAdminError(w, http.StatusUnprocessableEntity, "tunnel_start_failed", err.Error())
-			return
-		}
-		writeAdminJSON(w, http.StatusOK, map[string]any{"tunnels": tunnels})
-	})
-
-	mux.HandleFunc("POST /admin/tunnels/down", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Name string `json:"name"`
-		}
-		if err := decodeAdminJSON(w, r, &req); err != nil || req.Name == "" {
-			writeAdminError(w, http.StatusBadRequest, "invalid_request", "Provide a wire name (openai, cloudflare, http, or all).")
-			return
-		}
-		tunnels, err := ingress.Down(req.Name)
-		if err != nil {
-			writeAdminError(w, http.StatusUnprocessableEntity, "tunnel_stop_failed", err.Error())
-			return
-		}
-		writeAdminJSON(w, http.StatusOK, map[string]any{"tunnels": tunnels})
-	})
-
 	mux.HandleFunc("POST /admin/remote-callers/policy", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Target string             `json:"target"`

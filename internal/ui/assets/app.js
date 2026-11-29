@@ -3,7 +3,7 @@
     zh: {
       navWorkflows: '工作流',
       navAccess: '外部接入',
-      navSettings: '基础设置',
+      navConnections: '连接状态',
       agentsHeading: 'Agents',
       searchPlaceholder: '搜索命令、网页、脚本或 Agent…',
       refresh: '刷新',
@@ -109,15 +109,18 @@
       tokenCopied: '令牌已复制',
       tokenIssued: '接入令牌已签发',
       tokenHint: '令牌仅在此处显示一次，请直接保存到你的密钥源。',
-      tunnelHeading: '隧道',
+      tunnelHeading: '远端通道',
       tunnelUnconfigured: '待配置',
       cloudflareConfig: '公网域名与 Cloudflare 建链令牌由本机配置提供。',
       openaiConfig: 'Tunnel ID 与 OpenAI 建链 API Key 由本机配置提供。',
       httpConfig: '远程 HTTP 监听地址由本机配置提供。',
       tunnelConfigKey: '配置项',
       tunActive: '运行中',
+      tunStarting: '启动中',
+      tunStopping: '关闭中',
       tunStopped: '已停止',
       tunError: '故障',
+      tunnelDemand: (n) => `${n} 条有效接入`,
       accessActive: '已启用',
       accessStopped: '已停用',
       accessExpired: '已过期',
@@ -138,7 +141,7 @@
     en: {
       navWorkflows: 'Workflows',
       navAccess: 'External Access',
-      navSettings: 'Settings',
+      navConnections: 'Connection Status',
       agentsHeading: 'Agents',
       searchPlaceholder: 'Search tools, pages, scripts, agents…',
       refresh: 'Refresh',
@@ -243,15 +246,18 @@
       tokenCopied: 'Token copied',
       tokenIssued: 'Connection Token Issued',
       tokenHint: 'This token is displayed once. Save it directly to your secret store.',
-      tunnelHeading: 'Tunnels',
+      tunnelHeading: 'Remote Channels',
       tunnelUnconfigured: 'Setup Required',
       cloudflareConfig: 'The public hostname and Cloudflare tunnel token are set in local configuration.',
       openaiConfig: 'The tunnel ID and OpenAI connection key are set in local configuration.',
       httpConfig: 'The remote HTTP listener address is set in local configuration.',
       tunnelConfigKey: 'Config Keys',
       tunActive: 'Running',
+      tunStarting: 'Starting',
+      tunStopping: 'Stopping',
       tunStopped: 'Stopped',
       tunError: 'Error',
+      tunnelDemand: (n) => `${n} active ${n === 1 ? 'connection' : 'connections'}`,
       accessActive: 'Enabled',
       accessStopped: 'Disabled',
       accessExpired: 'Expired',
@@ -275,7 +281,7 @@
   let theme = localStorage.getItem('lrmcp_ui_theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 
   const state = {
-    view: '', // 'agent' | 'session' | 'workflows' | 'access' | 'settings' | 'search'
+    view: '', // 'agent' | 'session' | 'workflows' | 'access' | 'connections' | 'search'
     agentId: null,
     sessionId: null,
     searchQuery: '',
@@ -587,7 +593,7 @@
         type: 'button',
         class: cls,
         title: tunnelState(w),
-        onClick: () => void selectAccessView('settings'),
+        onClick: () => void selectAccessView('connections'),
       }, el('span', { class: 'dot-sm' }), channelName(w.name)));
     }
     const browsers = (st.browser?.instances || []).filter((b) => b.connected).length;
@@ -624,8 +630,8 @@
       const n = state.access?.active_external ?? 0;
       meta.append(el('span', { class: `pill ${n > 0 ? 'ok' : ''}` }, t('activeCallers', n)));
       addRefresh();
-    } else if (state.view === 'settings') {
-      $('viewTitle').textContent = t('navSettings');
+    } else if (state.view === 'connections') {
+      $('viewTitle').textContent = t('navConnections');
       addRefresh();
     } else if (state.view === 'search') {
       $('viewTitle').textContent = t('searchTitle', state.searchQuery);
@@ -1149,9 +1155,11 @@
   }
 
   function tunnelState(wire) {
+    if (!wire.configured) return t('tunnelUnconfigured');
     if (wire.state === 'error') return t('tunError');
     if (wire.state === 'active') return t('tunActive');
-    return t(wire.configured ? 'tunStopped' : 'tunnelUnconfigured');
+    if (wire.state === 'stopping' || !wire.required && wire.state === 'starting') return t('tunStopping');
+    return t(wire.required ? 'tunStarting' : 'tunStopped');
   }
 
   function accessState(entry) {
@@ -1159,7 +1167,7 @@
     return t(entry.enabled ? 'accessActive' : 'accessStopped');
   }
 
-  function durationSelect(remaining, onChange) {
+  function durationSelect(remaining, onChange, label = 'TTL') {
     const choices = [
       el('option', { value: '0' }, t('ttlForever')),
       el('option', { value: '1800' }, t('ttl30m')),
@@ -1168,7 +1176,7 @@
     ];
     if (remaining > 0) choices.unshift(el('option', { value: '', selected: true, disabled: true }, t('ttlRemain', Math.ceil(remaining / 60))));
     return el('select', {
-      class: 'select-sm', 'aria-label': 'TTL',
+      class: 'select-sm', 'aria-label': label,
       onChange: event => onChange(Number(event.target.value)),
     }, ...choices);
   }
@@ -1185,13 +1193,17 @@
         const title = binding.label || binding.id;
         const wire = tunnels.find(w => w.name === binding.channel);
         const auth = t({ bearer: 'bearer', oauth: 'oauth', openai: 'openaiBinding' }[binding.kind] || binding.kind);
+        const update = values => void toggleAccess({ kind: 'binding', id: binding.id, ...values });
         return el('div', { class: 'binding-row' },
           el('div', { class: 'binding-meta' },
             el('strong', {}, title),
             el('span', {}, [channelName(binding.channel), auth, accessState(binding), wire && tunnelState(wire)].filter(Boolean).join(' · ')),
           ),
           el('div', { class: 'binding-actions' },
-            makeSwitch(binding.enabled, enabled => void toggleAccess({ kind: 'binding', id: binding.id, enabled }), false, title),
+            makeSwitch(binding.enabled, enabled => update({
+              enabled, ttl_seconds: enabled && binding.state === 'expired' ? 0 : undefined,
+            }), false, title),
+            durationSelect(binding.ttl_remaining_seconds, ttl => update({ ttl_seconds: ttl }), `${title} · TTL`),
             callers.length ? el('button', { type: 'button', class: 'btn ghost', onClick: () => moveBindingDialog(binding, callers) }, t('moveBinding')) : null,
             binding.removable ? el('button', {
               type: 'button', class: 'btn ghost danger',
@@ -1274,6 +1286,7 @@
             kind: entry.kind,
             id: entry.id,
             enabled: on,
+            ttl_seconds: on && entry.state === 'expired' ? 0 : undefined,
           }), !entry.configured && !isOn, entry.label),
           entry.removable ? el('button', {
             type: 'button',
@@ -1319,10 +1332,6 @@
   function renderTunnel(wire) {
     const running = wire.state === 'active';
     const label = channelName(wire.name);
-    const ttl = durationSelect(wire.ttl_remaining_seconds, seconds => {
-      if (running) void toggleAccess({ kind: 'tunnel', id: wire.name, ttl_seconds: seconds });
-    });
-    ttl.disabled = !wire.configured;
     const keys = {
       cloudflare: 'http.public_host · cloudflare.tunnel_token',
       openai: 'openai.tunnel_id · openai.api_key',
@@ -1332,22 +1341,18 @@
       el('div', { class: 'card-head' },
         el('div', { class: 'card-title' }, label),
         el('div', { class: 'binding-actions' },
+          el('span', { class: 'muted-text' }, t('tunnelDemand', wire.active_bindings || 0)),
           el('span', { class: `pill ${running ? 'ok' : ''}` }, tunnelState(wire)),
-          makeSwitch(running, enabled => void toggleAccess({
-            kind: 'tunnel', id: wire.name, enabled,
-            ttl_seconds: enabled && ttl.value !== '' ? Number(ttl.value) : undefined,
-          }), !wire.configured && !running, label),
         ),
       ),
       wire.address ? el('code', {}, wire.address) : null,
       el('p', { class: 'card-desc' }, t(`${wire.name}Config`)),
       keys ? el('div', { class: 'binding-meta' }, el('span', {}, t('tunnelConfigKey')), el('code', {}, keys)) : null,
       wire.last_error ? el('div', { class: 'code-box err-box' }, wire.last_error) : null,
-      el('label', { class: 'card-row' }, 'TTL', ttl),
     );
   }
 
-  function renderSettings() {
+  function renderConnections() {
     const col = el('div', { class: 'access-col' },
       el('section', { class: 'access-section' },
         el('div', { class: 'access-section-title' }, t('tunnelHeading')),
@@ -1383,7 +1388,7 @@
     area.replaceChildren();
     if (state.view === 'workflows') area.append(renderWorkflows());
     else if (state.view === 'access') area.append(renderAccess());
-    else if (state.view === 'settings') area.append(renderSettings());
+    else if (state.view === 'connections') area.append(renderConnections());
     else area.append(renderTimeline(state.events, state.view === 'search'));
   }
 
@@ -1629,7 +1634,8 @@
       state.accessRevision++;
       renderSidebar();
       renderSovereignBar();
-      if (state.view === 'access' || state.view === 'settings') renderContent();
+      if (state.view === 'access' || state.view === 'connections') renderContent();
+      queueAccessSnapshot();
     }
   }
 
@@ -1876,16 +1882,41 @@
     renderContent();
   }
 
+  let accessRefreshTimer;
+  function queueAccessSnapshot() {
+    if (accessRefreshTimer !== undefined) return;
+    accessRefreshTimer = setTimeout(async () => {
+      accessRefreshTimer = undefined;
+      if (state.accessBusy) return; // changeAccess requests a fresh snapshot after the mutation.
+      const revision = state.accessRevision;
+      try {
+        const snapshot = await apiGet('/ui/api/access');
+        if (state.accessBusy || revision !== state.accessRevision) return;
+        state.access = snapshot;
+        renderSidebar();
+        renderSovereignBar();
+        if (state.view === 'access' || state.view === 'connections') renderContent();
+      } catch { /* The stream reconnect or next refresh can recover the snapshot. */ }
+    }, 80);
+  }
+
   function connectSSE() {
     const es = new EventSource('/ui/api/stream');
     const dot = $('sseDot');
-    es.onopen = () => { dot.classList.remove('off'); dot.textContent = 'LIVE'; };
+    es.onopen = () => {
+      dot.classList.remove('off');
+      dot.textContent = 'LIVE';
+      queueAccessSnapshot();
+    };
     es.onerror = () => { dot.classList.add('off'); dot.textContent = 'WAIT'; };
     es.addEventListener('event', (msg) => {
       try {
         const pkt = JSON.parse(msg.data);
         if (pkt.session) upsertSession(pkt.session);
-        if (pkt.event) upsertEvent(pkt.event);
+        if (pkt.event) {
+          upsertEvent(pkt.event);
+          if (pkt.event.wire === 'system' && ['access', 'system'].includes(pkt.event.kind)) queueAccessSnapshot();
+        }
         renderSidebar();
         if (state.view === 'agent' || state.view === 'session') renderContent();
       } catch { /* ignore */ }
@@ -1918,7 +1949,7 @@
     btn.addEventListener('click', () => {
       if (btn.dataset.view === 'workflows') void selectWorkflowsView();
       else if (btn.dataset.view === 'access') void selectAccessView();
-      else if (btn.dataset.view === 'settings') void selectAccessView('settings');
+      else if (btn.dataset.view === 'connections') void selectAccessView('connections');
     });
   }
   $('stopDesktopBtn').addEventListener('click', async () => {

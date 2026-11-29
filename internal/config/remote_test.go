@@ -31,6 +31,9 @@ func TestLegacyBearerMigrationPreservesPolicyAndCredential(t *testing.T) {
 	if b := remote.Bindings[0]; b.CredentialDigest != RemoteTokenDigest(legacy) || b.Digest() != RemoteTokenDigest(override) {
 		t.Fatal("migration changed the stored credential or the active environment override")
 	}
+	if !remote.Bindings[0].Disabled {
+		t.Fatal("legacy credentials must not auto-start a transport")
+	}
 	if _, err := Save(path, cfg); err != nil {
 		t.Fatal(err)
 	}

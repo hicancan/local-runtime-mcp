@@ -51,6 +51,11 @@ func TestOAuthSetupPreservesCredentialsAndRegistersExactCallbacks(t *testing.T) 
 	if stored.HTTP.Auth != "oauth" || len(stored.HTTP.OAuth.Clients) != 1 || len(stored.HTTP.OAuth.Clients[0].RedirectURIs) != 2 || stored.Browser.Token != cfg.Browser.Token || stored.OpenAI.APIKey != cfg.OpenAI.APIKey {
 		t.Fatal("registration changed unrelated configuration")
 	}
+	for _, binding := range stored.Grants.Remote.Bindings {
+		if binding.Kind == config.RemoteOAuth {
+			t.Fatal("OAuth credential registration unexpectedly added an access binding")
+		}
+	}
 	before, _ := os.ReadFile(path)
 	shown := invoke("setup", "oauth", "--show")
 	after, _ := os.ReadFile(path)
