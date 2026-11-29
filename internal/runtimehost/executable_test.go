@@ -286,6 +286,28 @@ func TestExecutableDetachedDaemonLifecycle(t *testing.T) {
 		return session
 	}
 
+	type startup struct {
+		Started bool `json:"started"`
+		Daemon  struct {
+			PID int `json:"pid"`
+		} `json:"daemon"`
+	}
+	start := func(permits ...string) startup {
+		t.Helper()
+		args := []string{"start"}
+		for _, name := range permits {
+			args = append(args, "--tunnel", name)
+		}
+		var status startup
+		if err := json.Unmarshal(runCLI(args...), &status); err != nil {
+			t.Fatal(err)
+		}
+		return status
+	}
+	started := start()
+	if !started.Started || started.Daemon.PID <= 0 {
+		t.Fatalf("plain start did not launch a daemon: %+v", started)
+	}
 	first := connectStdio("first-ide")
 	second := connectStdio("second-ide")
 	defer func() { _ = second.Close() }()
@@ -300,10 +322,10 @@ func TestExecutableDetachedDaemonLifecycle(t *testing.T) {
 	if err := json.Unmarshal(runCLI("status"), &st1); err != nil {
 		t.Fatal(err)
 	}
-	if !st1.Running || st1.Daemon.PID <= 0 || st1.Daemon.AttachedStdio != 2 {
+	if !st1.Running || st1.Daemon.PID != started.Daemon.PID || st1.Daemon.AttachedStdio != 2 {
 		t.Fatalf("unexpected initial daemon status: %+v", st1)
 	}
-	wire := func(wantRequired bool, wantBindings int) {
+	wire := func(wantName string, wantPermitted bool, wantState string, wantBindings int) {
 		t.Helper()
 		deadline := time.Now().Add(4 * time.Second)
 		for {
@@ -312,6 +334,7 @@ func TestExecutableDetachedDaemonLifecycle(t *testing.T) {
 					Name           string `json:"name"`
 					State          string `json:"state"`
 					Required       bool   `json:"required"`
+					Permitted      bool   `json:"permitted"`
 					ActiveBindings int    `json:"active_bindings"`
 				} `json:"tunnels"`
 				RemoteGrants json.RawMessage `json:"remote_grants"`
@@ -322,22 +345,38 @@ func TestExecutableDetachedDaemonLifecycle(t *testing.T) {
 			if snapshot.RemoteGrants != nil {
 				t.Fatal("tunnel status included caller access configuration")
 			}
-			wantState := "stopped"
-			if wantRequired {
-				wantState = "active"
-			}
 			for _, t := range snapshot.Tunnels {
-				if t.Name == "http" && t.State == wantState && t.Required == wantRequired && t.ActiveBindings == wantBindings {
+				if t.Name == wantName && t.State == wantState && t.Permitted == wantPermitted &&
+					t.Required == (wantBindings > 0) && t.ActiveBindings == wantBindings {
 					return
 				}
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("expected route required=%t bindings=%d; got %+v", wantRequired, wantBindings, snapshot.Tunnels)
+				t.Fatalf("expected %s permit=%t state=%s bindings=%d; got %+v", wantName, wantPermitted, wantState, wantBindings, snapshot.Tunnels)
 			}
 			time.Sleep(30 * time.Millisecond)
 		}
 	}
-	wire(true, 1)
+	wire("http", false, "stopped", 1)
+	if conn, err := net.DialTimeout("tcp", httpAddr, 250*time.Millisecond); err == nil {
+		_ = conn.Close()
+		t.Fatal("plain start exposed a remote HTTP listener")
+	}
+	permit := start("http", "cloudflare", "http")
+	if permit.Started || permit.Daemon.PID != started.Daemon.PID {
+		t.Fatalf("adding permits unexpectedly started a daemon: %+v", permit)
+	}
+	wire("http", true, "active", 1)
+	wire("cloudflare", true, "stopped", 0)
+	if add := start("openai"); add.Started || add.Daemon.PID != started.Daemon.PID {
+		t.Fatalf("adding a second permit unexpectedly started a daemon: %+v", add)
+	}
+	if plain := start(); plain.Started || plain.Daemon.PID != started.Daemon.PID {
+		t.Fatalf("plain start unexpectedly replaced the running daemon: %+v", plain)
+	}
+	wire("http", true, "active", 1)
+	wire("cloudflare", true, "stopped", 0)
+	wire("openai", true, "stopped", 0)
 
 	if err := first.Close(); err != nil {
 		t.Fatalf("close first stdio: %v", err)
@@ -435,7 +474,7 @@ func TestExecutableDetachedDaemonLifecycle(t *testing.T) {
 		t.Fatalf("ui bootstrap auth failed: status=%d loc=%q", uiResp.StatusCode, uiResp.Header.Get("Location"))
 	}
 
-	// The active binding started HTTP on daemon launch. Change policy and verify through its credential.
+	// HTTP has a permit and binding. Change policy and verify through its credential.
 	runCLI("grant", "remote", "fixture", "--mode", "read_only")
 
 	httpClient := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 5 * time.Second}
@@ -488,13 +527,13 @@ func TestExecutableDetachedDaemonLifecycle(t *testing.T) {
 		}
 	}
 	setBinding("bearer:fixture2", true)
-	wire(true, 2)
+	wire("http", true, "active", 2)
 	setBinding("bearer:fixture", false)
-	wire(true, 1)
+	wire("http", true, "active", 1)
 	checkRemote(httpToken, http.StatusUnauthorized)
 	checkRemote(secondToken, http.StatusOK)
 	setBinding("bearer:fixture2", false)
-	wire(false, 0)
+	wire("http", true, "stopped", 0)
 	var finalStatus struct {
 		Daemon struct {
 			PID int `json:"pid"`
@@ -503,6 +542,24 @@ func TestExecutableDetachedDaemonLifecycle(t *testing.T) {
 	if err := json.Unmarshal(runCLI("status"), &finalStatus); err != nil || finalStatus.Daemon.PID != st1.Daemon.PID {
 		t.Fatalf("binding changes restarted daemon: %+v %v", finalStatus, err)
 	}
+	setBinding("bearer:fixture", true)
+	wire("http", true, "active", 1)
 	_ = second.Close()
+	runCLI("stop")
+	restarted := start()
+	if !restarted.Started || restarted.Daemon.PID == started.Daemon.PID {
+		t.Fatalf("expected a new daemon after stop: %+v", restarted)
+	}
+	wire("http", false, "stopped", 1)
+	wire("cloudflare", false, "stopped", 0)
+	wire("openai", false, "stopped", 0)
+	runCLI("stop")
+
+	explicit := start("http")
+	if !explicit.Started || explicit.Daemon.PID == restarted.Daemon.PID {
+		t.Fatalf("expected an explicitly permitted fresh daemon: %+v", explicit)
+	}
+	wire("http", true, "active", 1)
+	checkRemote(httpToken, http.StatusOK)
 	runCLI("stop")
 }

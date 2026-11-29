@@ -130,6 +130,18 @@ func startCmd(ctx context.Context, args []string, stdout, stderr io.Writer, exec
 	flags := flagSet("lrmcp start", stderr)
 	browserFlags := addBrowserFlags(flags)
 	localFlags := addLocalFlags(flags)
+	var tunnels []string
+	flags.Func("tunnel", "permit cloudflare, openai, or http for this daemon run (repeatable)", func(name string) error {
+		switch name {
+		case "cloudflare", "openai", "http":
+			if !slices.Contains(tunnels, name) {
+				tunnels = append(tunnels, name)
+			}
+			return nil
+		default:
+			return fmt.Errorf("unknown remote transport %q; choose cloudflare, openai, or http", name)
+		}
+	})
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -145,6 +157,11 @@ func startCmd(ctx context.Context, args []string, stdout, stderr io.Writer, exec
 	spawned, err := connection.EnsureDaemon(ctx, executable, cfg, overrides)
 	if err != nil {
 		return err
+	}
+	if len(tunnels) != 0 {
+		if err := transport.AdminRequest(ctx, cfg.Local.Listen, cfg.Local.Token, http.MethodPost, "/admin/tunnels/permit", map[string]any{"names": tunnels}, nil); err != nil {
+			return fmt.Errorf("permit remote transports: %w", err)
+		}
 	}
 	var st connection.DaemonStatus
 	if err := transport.AdminRequest(ctx, cfg.Local.Listen, cfg.Local.Token, http.MethodGet, "/admin/status", nil, &st); err != nil {
@@ -628,7 +645,7 @@ func usage(writer io.Writer) {
 
 Usage:
   lrmcp serve --transport stdio [--agent NAME]       Pure stdio MCP proxy (auto-starts detached daemon)
-  lrmcp start                                        Start the detached daemon
+  lrmcp start [--tunnel cloudflare|openai|http]        Start the detached daemon, local-only by default
   lrmcp stop                                         Gracefully stop the running daemon
   lrmcp status                                       Inspect live daemon, browser profiles, and tunnels
   lrmcp daemon                                       Run the daemon in the foreground
@@ -662,8 +679,10 @@ Unified architecture:
   One detached user-session daemon owns the OS runtime (127.0.0.1:9317) and the
   bidirectional browser extension bridge (127.0.0.1:9315). All local MCP clients
   attach concurrently as stateless thin proxies; closing any IDE never stops the
-  daemon. Enabled remote bindings determine which routes run. Edit caller
-  policies and bindings in Studio under External Access.
+  daemon. Each detached daemon starts with no remote transport permits.
+  Repeat start --tunnel NAME to add permits for the current run. A permitted
+  transport runs while an enabled caller binding needs it. Use Studio to
+  manage caller policies and bindings.
 
 Project: https://github.com/hicancan/local-runtime-mcp
 License: GNU AGPL v3.0 only

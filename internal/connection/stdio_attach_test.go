@@ -134,7 +134,8 @@ func TestUnifiedDaemonSharesOneHostAcrossStdioProxiesAndHotPlugsHTTP(t *testing.
 		t.Fatalf("expected http wire stopped before hot-plug: %+v", status.Tunnels)
 	}
 
-	// Demand from the Studio binding enables the listener without restarting.
+	// Studio bindings request the route, but enabling it requires an explicit
+	// daemon-lifetime permit from the authenticated local admin plane.
 	var bootstrap struct{ URL string }
 	if err := transport.AdminRequest(ctx, localAddr, localToken, http.MethodPost, "/admin/ui/bootstrap", nil, &bootstrap); err != nil {
 		t.Fatal(err)
@@ -184,6 +185,20 @@ func TestUnifiedDaemonSharesOneHostAcrossStdioProxiesAndHotPlugsHTTP(t *testing.
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
+	setBinding(true, "stopped")
+	if findWire(status.Tunnels, "http").Permitted {
+		t.Fatal("editing the Studio binding implicitly permitted its transport")
+	}
+	if err := transport.AdminRequest(ctx, localAddr, clientToken, http.MethodPost, "/admin/tunnels/permit", map[string]any{"names": []string{"http"}}, nil); err == nil {
+		t.Fatal("a scoped local-client credential added a transport permit")
+	}
+	var permitted DaemonStatus
+	if err := transport.AdminRequest(ctx, localAddr, localToken, http.MethodPost, "/admin/tunnels/permit", map[string]any{"names": []string{"http"}}, &permitted); err != nil {
+		t.Fatal(err)
+	}
+	if w := findWire(permitted.Tunnels, "http"); !w.Permitted || !w.Required {
+		t.Fatalf("permit API status lost permission or binding demand: %+v", w)
+	}
 	setBinding(true, "active")
 
 	// Both proxies still see the SAME configured browser bridge via `run`.
@@ -224,7 +239,7 @@ func TestUnifiedDaemonSharesOneHostAcrossStdioProxiesAndHotPlugsHTTP(t *testing.
 	check(http.MethodGet, "http://"+publicAddr+"/admin/status", localToken, http.StatusNotFound)
 
 	setBinding(false, "stopped")
-	if findWire(status.Tunnels, "http").State != "stopped" || status.AttachedStdio != 2 {
+	if w := findWire(status.Tunnels, "http"); w.State != "stopped" || !w.Permitted || status.AttachedStdio != 2 {
 		t.Fatalf("unexpected status after hot-unplug: %+v", status)
 	}
 }

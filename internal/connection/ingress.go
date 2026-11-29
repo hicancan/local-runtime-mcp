@@ -19,9 +19,10 @@ import (
 var wireOrder = [...]string{"http", "cloudflare", "openai"}
 
 type wireEntry struct {
-	status  runtimehost.TunnelStatus
-	cancel  context.CancelFunc
-	retryAt time.Time
+	status    runtimehost.TunnelStatus
+	cancel    context.CancelFunc
+	retryAt   time.Time
+	permitted bool
 }
 
 type wireEvent struct {
@@ -31,7 +32,8 @@ type wireEvent struct {
 }
 
 // IngressManager serializes changes in authorization demand and provider
-// lifecycle. The grant store is the only source of desired remote routes.
+// lifecycle. Bindings determine demand, within the routes explicitly permitted
+// for this daemon lifetime.
 type IngressManager struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -40,9 +42,10 @@ type IngressManager struct {
 	log      io.Writer
 	attached func() int
 
-	once   sync.Once
-	done   chan struct{}
-	events chan wireEvent
+	once           sync.Once
+	done           chan struct{}
+	events         chan wireEvent
+	permitsChanged chan struct{}
 
 	mu    sync.Mutex
 	wires map[string]*wireEntry
@@ -58,15 +61,16 @@ func newIngressManager(ctx context.Context, cfg *config.Config, host *runtimehos
 		log = io.Discard
 	}
 	return &IngressManager{
-		ctx:        ctx,
-		cancel:     cancel,
-		cfg:        cfg,
-		host:       host,
-		log:        log,
-		attached:   attached,
-		done:       make(chan struct{}),
-		events:     make(chan wireEvent, 2*len(wireOrder)),
-		retryDelay: 30 * time.Second,
+		ctx:            ctx,
+		cancel:         cancel,
+		cfg:            cfg,
+		host:           host,
+		log:            log,
+		attached:       attached,
+		done:           make(chan struct{}),
+		events:         make(chan wireEvent, 2*len(wireOrder)),
+		permitsChanged: make(chan struct{}, 1),
+		retryDelay:     30 * time.Second,
 		wires: map[string]*wireEntry{
 			"openai":     {status: runtimehost.TunnelStatus{Name: "openai", State: "stopped"}},
 			"cloudflare": {status: runtimehost.TunnelStatus{Name: "cloudflare", State: "stopped"}},
@@ -106,16 +110,18 @@ func (m *IngressManager) isConfigured(name string) bool {
 	return false
 }
 
-// Status keeps configured credentials, required routes and actual execution as
-// distinct facts. HTTP is also required while serving as the Cloudflare origin.
+// Status separates configuration, launch permission, binding demand and actual
+// execution. Cloudflare may run its HTTP origin without a standalone HTTP permit.
 func (m *IngressManager) Status() []runtimehost.TunnelStatus {
 	demand := m.host.IngressDemand(time.Now())
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]runtimehost.TunnelStatus, 0, len(wireOrder))
 	for _, name := range []string{"openai", "cloudflare", "http"} {
-		item := m.wires[name].status
+		wire := m.wires[name]
+		item := wire.status
 		item.Configured = m.isConfigured(name)
+		item.Permitted = wire.permitted
 		item.ActiveBindings = demand.Channels[name]
 		item.Required = item.ActiveBindings > 0 || name == "http" && demand.Channels["cloudflare"] > 0
 		if item.Address == "" && item.Configured {
@@ -129,6 +135,42 @@ func (m *IngressManager) Status() []runtimehost.TunnelStatus {
 		out = append(out, item)
 	}
 	return out
+}
+
+// Permit adds launch permissions for this running daemon. Grants remain intact
+// while providers are blocked, and a later grant change cannot add a permit.
+func (m *IngressManager) Permit(names []string) error {
+	if len(names) == 0 || len(names) > len(wireOrder) {
+		return errors.New("provide one to three remote transport names")
+	}
+	m.mu.Lock()
+	if m.ctx.Err() != nil {
+		m.mu.Unlock()
+		return errors.New("daemon is shutting down")
+	}
+	for _, name := range names {
+		if m.wires[name] == nil {
+			m.mu.Unlock()
+			return fmt.Errorf("unknown remote transport %q", name)
+		}
+	}
+	var added []string
+	for _, name := range names {
+		wire := m.wires[name]
+		if !wire.permitted {
+			wire.permitted = true
+			added = append(added, name)
+		}
+	}
+	m.mu.Unlock()
+	if len(added) != 0 {
+		m.host.Audit().RecordSystem("system", "Permitted remote transports for this daemon", map[string]any{"transports": added})
+		select {
+		case m.permitsChanged <- struct{}{}:
+		default:
+		}
+	}
+	return nil
 }
 
 func (m *IngressManager) Start() {
@@ -155,6 +197,7 @@ func (m *IngressManager) serve() {
 		select {
 		case <-m.ctx.Done():
 		case <-m.host.IngressChanges():
+		case <-m.permitsChanged:
 		case <-wake:
 		case event := <-m.events:
 			m.handleEvent(event)
@@ -187,12 +230,13 @@ func (m *IngressManager) hasRunningWire() bool {
 }
 
 func (m *IngressManager) reconcile(demand runtimehost.IngressDemand, now time.Time) time.Time {
-	want := func(name string) bool {
-		return demand.Channels[name] > 0 || name == "http" && demand.Channels["cloudflare"] > 0
-	}
 	next := demand.NextExpiry
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	cloudflareWanted := m.wires["cloudflare"].permitted && demand.Channels["cloudflare"] > 0
+	want := func(name string) bool {
+		return m.wires[name].permitted && demand.Channels[name] > 0 || name == "http" && cloudflareWanted
+	}
 	for i := len(wireOrder) - 1; i >= 0; i-- {
 		name := wireOrder[i]
 		if !want(name) && (name != "http" || m.wires["cloudflare"].cancel == nil) {
