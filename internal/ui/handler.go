@@ -287,7 +287,16 @@ func (s *Studio) registerRoutes() {
 			writeJSONError(w, http.StatusInternalServerError, "audit_error", err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"events": events})
+		result := map[string]any{"events": events}
+		if f.SessionID != "" {
+			wires, err := s.backend.Audit.SessionWires(f.SessionID)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "audit_error", err.Error())
+				return
+			}
+			result["wires"] = wires
+		}
+		writeJSON(w, http.StatusOK, result)
 	})
 
 	s.mux.HandleFunc("GET /ui/api/search", func(w http.ResponseWriter, r *http.Request) {

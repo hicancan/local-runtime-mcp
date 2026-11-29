@@ -6,10 +6,35 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestSessionWiresIncludeCallsOutsideTheEventPage(t *testing.T) {
+	store, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	const sessionID = "remote:shared"
+	for _, wire := range []string{"cloudflare", "openai", "openai"} {
+		id, sid := store.StartTool(StartToolInput{SessionID: sessionID, AgentID: "chatgpt", Wire: wire, ToolName: "run"})
+		if id == 0 || sid != sessionID {
+			t.Fatalf("tool event was not recorded on %q", sessionID)
+		}
+		store.FinishTool(id, sid, FinishToolInput{Status: "ok"})
+	}
+	page, err := store.ListEvents(EventFilter{SessionID: sessionID, Limit: 1})
+	if err != nil || len(page) != 1 || page[0].Wire != "openai" {
+		t.Fatalf("unexpected event page: %+v (%v)", page, err)
+	}
+	wires, err := store.SessionWires(sessionID)
+	if err != nil || !slices.Equal(wires, []string{"cloudflare", "openai"}) {
+		t.Fatalf("unexpected session routes: %v (%v)", wires, err)
+	}
+}
 
 func TestSQLiteWALStoreRedactionFTS5BlobsAndLiveStream(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "lrmcp-audit.db")
