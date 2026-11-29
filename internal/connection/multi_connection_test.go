@@ -117,8 +117,23 @@ func TestBindingDemandControlsIngress(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	before := await("cloudflare", "stopped", true, 2)
+	if before.Permitted || await("http", "stopped", true, 0).Permitted {
+		t.Fatal("daemon started with remote permits")
+	}
+	if err := manager.Permit([]string{"cloudflare", "unexpected"}); err == nil {
+		t.Fatal("invalid permit list accepted")
+	}
+	if findWire(manager.Status(), "cloudflare").Permitted {
+		t.Fatal("invalid permit request partially applied")
+	}
+	if err := manager.Permit([]string{"cloudflare"}); err != nil {
+		t.Fatal(err)
+	}
 	cf := await("cloudflare", "active", true, 2)
-	await("http", "active", true, 0)
+	if !cf.Permitted || await("http", "active", true, 0).Permitted {
+		t.Fatal("Cloudflare permit did not preserve the HTTP origin as a private dependency")
+	}
 	await("openai", "stopped", false, 0)
 	sharedTTL := int64(2)
 	set("binding", "bearer:first", true, &sharedTTL)
@@ -142,6 +157,12 @@ func TestBindingDemandControlsIngress(t *testing.T) {
 	}
 
 	set("binding", "openai:openai", true, nil)
+	if w := await("openai", "stopped", true, 1); w.Permitted {
+		t.Fatal("enabling a binding implicitly permitted its tunnel")
+	}
+	if err := manager.Permit([]string{"openai"}); err != nil {
+		t.Fatal(err)
+	}
 	await("openai", "starting", true, 1)
 	close(openAIReady)
 	await("openai", "active", true, 1)
@@ -184,6 +205,19 @@ func TestBindingDemandControlsIngress(t *testing.T) {
 		if w.State != "stopped" {
 			t.Fatalf("wire did not stop: %+v", w)
 		}
+	}
+	restarted := newIngressManager(ctx, cfg, host, io.Discard, nil)
+	restarted.runCloudflare = manager.runCloudflare
+	restarted.runOpenAI = manager.runOpenAI
+	restarted.Start()
+	defer restarted.Close()
+	for _, w := range restarted.Status() {
+		if w.State != "stopped" || w.Permitted {
+			t.Fatalf("daemon restart leaked permit: %+v", w)
+		}
+	}
+	if w := findWire(restarted.Status(), "cloudflare"); !w.Required || w.ActiveBindings != 1 {
+		t.Fatalf("restarting permit state changed caller grants: %+v", w)
 	}
 }
 

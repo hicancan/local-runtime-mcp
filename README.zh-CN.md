@@ -31,7 +31,7 @@
 | **并发与状态** | 每步来回刷大模型，中间数据撑爆上下文 | **按会话常驻的并发 JS 引擎**（`Promise.allSettled`、AST 跨轮持久化、裸表达式回显）——内存内过滤，只吐精炼结果 |
 | **浏览器与 DevTools** | 每端独立 `npx`/Node 进程，换端反复弹窗；扩展 `chrome.debugger` 弹横幅冲突 | **全机唯一浏览器根级 CDP 长连接**（`DevToolsActivePort`）：点一次允许，全端共享免打扰。完整 DevTools + **进程级 `Tracing.start`** + 内核 Performance API + 缩放感知元素截图 + **AX 增量 Diff（体积 -77.8%）** |
 | **配套浏览器扩展** | 沉重的 `debugger` 调度器 | 轻量扩展负责 Web Bridge、当前网站接入和原生 `tabGroups` |
-| **跨域协同与云端** | 仅限本地浏览器，各工具割裂 | 原生 `proc`（pipe/PTY）、SHA-256 原子文本与二进制 `fs`、`img`、Rust Windows WGC/UIA 桌面控制，及按接入绑定启停的 **OpenAI 和 Cloudflare 隧道** |
+| **跨域协同与云端** | 仅限本地浏览器，各工具割裂 | 原生 `proc`（pipe/PTY）、SHA-256 原子文本与二进制 `fs`、`img`、Rust Windows WGC/UIA 桌面控制，以及需要进程许可和接入绑定的 **OpenAI 和 Cloudflare 隧道** |
 | **治理与任务总线** | 无跨端任务审计、轮询脚本泛滥、常留僵尸页 | 嵌入式 **SQLite WAL + FTS5 审计与跨端任务信道**（`session` 委派回执 + 零轮询 `wait`）、本机 `/ui` 活动台、`session(done)` 自动回收临时页、**零外部遥测** |
 
 ---
@@ -180,19 +180,21 @@ const [snap, css, reqs] = await Promise.all([
 }
 ```
 
-首个接入的 `stdio` 客户端会在守护进程未运行时自动拉起独立后台进程，自身仅作无状态薄代理。
+首个接入的 `stdio` 客户端会在需要时自动拉起仅本机可用的守护进程，自身作为代理接入。
 
 ---
 
 ## 远程隧道与 OAuth
 
-在 `local-runtime-mcp.yaml` 中配置隧道服务商，再到 **Studio → 外部接入** 启用调用方及其接入。第一条启用且未过期的接入会自动启动对应通道，最后一条停用或到期时自动关闭。这个过程无需重启守护进程，本机客户端和浏览器会话可以继续使用。
+`lrmcp start` 默认启动仅本机可用的守护进程。需要远程接入时，先在 `local-runtime-mcp.yaml` 中配置服务商，用 `--tunnel` 允许本次运行使用指定通道，再到 **Studio → 外部接入** 启用调用方及其接入。通道已有许可时，第一条有效绑定启用后会启动，最后一条绑定停用或过期后会关闭。
 
 ```powershell
-./lrmcp.exe start
+./lrmcp.exe start --tunnel cloudflare
 ./lrmcp.exe ui
 ./lrmcp.exe tunnel status
 ```
+
+`--tunnel` 可选 `cloudflare`、`openai` 或 `http`，可重复传入。守护进程已经运行时，`start --tunnel` 会直接追加许可，无需重启。`lrmcp stop` 清除本次运行的全部许可。Windows 登录时通过计划任务启动 Cloudflare，只需传入 `start --tunnel cloudflare`。
 
 <details>
 <summary><strong>OAuth、命名远端令牌与环境变量配置</strong></summary>
@@ -229,7 +231,7 @@ const [snap, css, reqs] = await Promise.all([
 ## 工作流与外部接入
 
 - **工作流**。通过 `workflows.save` 或 Studio 保存脚本，每条工作流由一对 `<命名空间>/<名称>.{json,js}` 文件组成，并声明可用范围。Studio 支持启停、打开目录、查看每条工作流的 Git 历史、差异与回滚。`workflows.directory` 指向独立 Git 仓库，可从其他仓库按名称导入，也可绑定私有远端同步自己的工作流库。相同内容会跳过，同名冲突保留本机文件。
-- **连接状态**。查看浏览器连接、服务商配置要求、接入需求和各通道的实际运行状态。
+- **连接状态**。查看浏览器连接、服务商配置要求、本次运行允许的通道、接入需求和实际运行状态。
 - **外部接入**。管理远端调用方、本机应用和网站的权限。远端调用方的每条接入均可独立启用或设定有效期。「仅指定工作流」按已勾选的名单生效，空名单代表零工作流权限。「停用全部调用方」会断开访问，保留服务商配置和各条接入的设置。
 
 ---

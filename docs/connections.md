@@ -12,11 +12,21 @@ Local and remote MCP clients reach the same running lrmcp host. MCP provides `ru
 ./lrmcp.exe tunnel status
 ```
 
-In a local MCP client's settings, use `lrmcp serve --transport stdio --agent workstation` as the launch command.
+`lrmcp start` starts the daemon for local use. In a local MCP client's settings, use `lrmcp serve --transport stdio --agent workstation` as the launch command. An automatically started daemon also runs local-only.
 
-Configure providers in `local-runtime-mcp.yaml`. In Studio's **External Access** page, add or enable a caller binding for the desired transport. The loaded set of enabled, unexpired callers and bindings determines which transports should run, including after a daemon restart. Disable or expire the last binding to close a route. Local clients stay attached as transports change.
+Configure providers in `local-runtime-mcp.yaml`. In Studio's **External Access** page, add or enable a caller binding for the desired transport. Then permit the route for the current daemon. For example, either command below can be run while the daemon is already running.
 
-Studio's **Connection Status** shows provider prerequisites, binding demand, and runtime state. Cloudflare forwards to the public-facing loopback HTTP origin, normally `127.0.0.1:9316`. OpenAI uses a separate private loopback endpoint. Use `lrmcp stop` to shut down the host and its transports together.
+```powershell
+# Permit Cloudflare only
+./lrmcp.exe start --tunnel cloudflare
+
+# Permit two routes for this daemon
+./lrmcp.exe start --tunnel cloudflare --tunnel openai
+```
+
+The flag accepts `cloudflare`, `openai`, or `http` and is repeatable. An explicit request adds those permits to the running process without restarting it. A route opens once it is permitted and needed by an enabled, unexpired caller and binding. Disabling the last binding or letting it expire closes the route. Local clients stay attached as transports change.
+
+Studio's **Connection Status** shows provider prerequisites, permits, binding demand, and runtime state. Cloudflare forwards to its loopback HTTP origin, normally `127.0.0.1:9316`. OpenAI uses a separate private loopback endpoint. `lrmcp stop` shuts down the daemon and clears its permits. For a Windows logon task that restores Cloudflare, use `start --tunnel cloudflare` as the task arguments.
 
 Upgrading a configuration from before the explicit caller catalog imports the old credentials and policies as inactive bindings. Enable the intended connections in **External Access**. An existing explicit catalog retains its configured binding states.
 
@@ -44,7 +54,7 @@ Several callers can use the same Cloudflare tunnel with distinct credentials. A 
    ./lrmcp.exe setup oauth --client-name workstation --redirect-uri "https://<client-host>/<oauth-callback>"
    ```
 
-4. Restart an already running daemon to load the OAuth registration. In **External Access**, assign the registration to a caller and enable its binding. The CLI only registers credentials. Enter the generated client ID and secret in the client. On lrmcp's consent page, check the hostname and client identity and provide the owner approval key.
+4. Restart an already running daemon to load the OAuth registration. In **External Access**, assign the registration to a caller and enable its binding. Permit Cloudflare with `lrmcp start --tunnel cloudflare`. Enter the generated client ID and secret in the client. On lrmcp's consent page, check the hostname and client identity and provide the owner approval key.
 5. Verify the connection with a tool allowed by the caller policy.
 
 Clients can also use a named binding alongside OAuth on the same gateway. Issue a token live in Studio, or create one with `lrmcp setup remote-token --id worker-ro --read-only`. A new CLI-created binding starts disabled. Restart an already running daemon to load it, then enable it in **External Access**. Send `Authorization: Bearer <token>` from the client and keep issuance output private.

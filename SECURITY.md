@@ -19,7 +19,7 @@ Local and remote clients share one running host. Tunnel configuration grants the
 | Browser bridge | Authenticated loopback connection with extension instance and generation checks. The bridge relays the real sender origin for website SDK calls. |
 | Scoped local app | An independent app token grants selected workflows on the owner loopback listener. |
 
-Each remote transport runs while at least one enabled, unexpired caller and binding require it. Provider credentials alone do not authorize a caller. Granting several bindings to one caller gives them the same tool policy. Workflow-only grants allow the selected names. Desktop control IDs, process session IDs, and browser handles coordinate work within the host account. Use distinct accounts or machines for separate trust boundaries.
+Plain `lrmcp start` and auto-start through local stdio launch a local-only daemon. Remote access requires an explicit runtime permit from `lrmcp start --tunnel` and at least one enabled, unexpired caller and binding. A permit can be added to the running daemon. It expires when the daemon stops. Provider credentials and runtime permits leave each caller's policy unchanged. Granting several bindings to one caller gives them the same tool policy. Workflow-only grants allow the selected names. Desktop control IDs, process session IDs, and browser handles coordinate work within the host account. Use distinct accounts or machines for separate trust boundaries.
 
 ## OAuth
 

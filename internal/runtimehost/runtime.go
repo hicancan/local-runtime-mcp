@@ -27,6 +27,7 @@ import (
 type TunnelStatus struct {
 	Name           string     `json:"name"`
 	Configured     bool       `json:"configured"`
+	Permitted      bool       `json:"permitted"`
 	Required       bool       `json:"required"`
 	ActiveBindings int        `json:"active_bindings"`
 	State          string     `json:"state"`

@@ -116,11 +116,13 @@
       httpConfig: '远程 HTTP 监听地址由本机配置提供。',
       tunnelConfigKey: '配置项',
       tunActive: '运行中',
+      tunNotPermitted: '本次运行未开放',
       tunStarting: '启动中',
       tunStopping: '关闭中',
       tunStopped: '已停止',
       tunError: '故障',
       tunnelDemand: (n) => `${n} 条有效接入`,
+      permitTunnelHint: '允许本次运行使用此通道',
       accessActive: '已启用',
       accessStopped: '已停用',
       accessExpired: '已过期',
@@ -253,11 +255,13 @@
       httpConfig: 'The remote HTTP listener address is set in local configuration.',
       tunnelConfigKey: 'Config Keys',
       tunActive: 'Running',
+      tunNotPermitted: 'Not enabled for this run',
       tunStarting: 'Starting',
       tunStopping: 'Stopping',
       tunStopped: 'Stopped',
       tunError: 'Error',
       tunnelDemand: (n) => `${n} active ${n === 1 ? 'connection' : 'connections'}`,
+      permitTunnelHint: 'Allow this channel for this daemon run',
       accessActive: 'Enabled',
       accessStopped: 'Disabled',
       accessExpired: 'Expired',
@@ -1159,6 +1163,7 @@
     if (wire.state === 'error') return t('tunError');
     if (wire.state === 'active') return t('tunActive');
     if (wire.state === 'stopping' || !wire.required && wire.state === 'starting') return t('tunStopping');
+    if (wire.required && !wire.permitted) return t('tunNotPermitted');
     return t(wire.required ? 'tunStarting' : 'tunStopped');
   }
 
@@ -1347,6 +1352,9 @@
       ),
       wire.address ? el('code', {}, wire.address) : null,
       el('p', { class: 'card-desc' }, t(`${wire.name}Config`)),
+      wire.configured && !wire.permitted
+        ? el('div', { class: 'binding-meta' }, el('span', {}, t('permitTunnelHint')), el('code', {}, `lrmcp start --tunnel ${wire.name}`))
+        : null,
       keys ? el('div', { class: 'binding-meta' }, el('span', {}, t('tunnelConfigKey')), el('code', {}, keys)) : null,
       wire.last_error ? el('div', { class: 'code-box err-box' }, wire.last_error) : null,
     );

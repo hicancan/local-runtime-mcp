@@ -128,6 +128,21 @@ func newAdminHandler(
 		writeAdminJSON(w, http.StatusOK, buildStatus(r.Context(), localAddr, host, ingress))
 	})
 
+	mux.HandleFunc("POST /admin/tunnels/permit", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Names []string `json:"names"`
+		}
+		if err := decodeAdminJSON(w, r, &req); err != nil {
+			writeAdminError(w, http.StatusBadRequest, "invalid_request", "Provide the remote transport names to permit.")
+			return
+		}
+		if err := ingress.Permit(req.Names); err != nil {
+			writeAdminError(w, http.StatusUnprocessableEntity, "permit_failed", err.Error())
+			return
+		}
+		writeAdminJSON(w, http.StatusOK, map[string]any{"tunnels": ingress.Status()})
+	})
+
 	mux.HandleFunc("POST /admin/ui/bootstrap", func(w http.ResponseWriter, _ *http.Request) {
 		if studio == nil {
 			writeAdminError(w, http.StatusNotFound, "ui_unavailable", "Local Studio UI is not enabled.")

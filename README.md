@@ -31,7 +31,7 @@ Most MCP setups scatter 30+ flat single-step tools across separate per-IDE Node/
 | **Concurrency & state** | 1 step per turn; intermediate data bloats LLM context | **Persistent per-session JS VM** (`Promise.allSettled`, AST top-level persistence, REPL auto-return) — filter in memory, return only answers |
 | **Browser & DevTools** | Per-client `npx`/Node subprocess; re-prompts on reconnect; extension `chrome.debugger` banner conflicts | **One shared browser-root CDP WebSocket** (`DevToolsActivePort`): approve once, share across every local & cloud client. Full DevTools + **browser-process `Tracing.start`** + Web Performance API + zoom-aware element capture + **-77.8% AX incremental diff** |
 | **Companion extension** | Heavy debugger scheduler | Web Bridge, current-site access, and native `tabGroups` through a slim extension |
-| **OS + Desktop + Cloud** | Browser-only, local stdio only | Native `proc` (pipe/PTY), SHA-256 atomic text & binary `fs`, `img`, Rust Windows WGC + UIA `desktop`, plus **OpenAI and Cloudflare tunnels** driven by caller bindings |
+| **OS + Desktop + Cloud** | Browser-only, local stdio only | Native `proc` (pipe/PTY), SHA-256 atomic text & binary `fs`, `img`, Rust Windows WGC + UIA `desktop`, plus **OpenAI and Cloudflare tunnels** with per-process permits and caller bindings |
 | **Governance & task bus** | No cross-client audit; polling loops; orphan tabs | Embedded **SQLite WAL + FTS5 audit & cross-agent task channel** (`session` delegation + zero-poll `wait`), local `/ui` Activity Studio, `session(done)` auto-closes temp tabs, **zero external telemetry** |
 
 ---
@@ -180,19 +180,21 @@ Download the release archive from [Releases](https://github.com/hicancan/local-r
 }
 ```
 
-The first `stdio` client automatically spawns the detached daemon if not yet running and attaches as a thin proxy.
+The first `stdio` client automatically spawns a local-only daemon if needed and attaches as a thin proxy.
 
 ---
 
 ## Remote Tunnels & OAuth
 
-Configure the provider in `local-runtime-mcp.yaml`, then enable a caller and its connection in **Studio → External Access**. The running daemon starts a transport when its first enabled, unexpired binding needs it and stops it when the last eligible binding is disabled or expires. Local clients and browser sessions continue to run.
+`lrmcp start` starts a local-only daemon. For remote access, configure the provider in `local-runtime-mcp.yaml`, permit the route for this daemon with `--tunnel`, and enable a caller and its connection in **Studio → External Access**. A permitted route starts when its first enabled, unexpired binding needs it and closes when its last eligible binding is disabled or expires.
 
 ```powershell
-./lrmcp.exe start
+./lrmcp.exe start --tunnel cloudflare
 ./lrmcp.exe ui
 ./lrmcp.exe tunnel status
 ```
+
+`--tunnel` accepts `cloudflare`, `openai`, or `http` and can be repeated. On an already running daemon, `start --tunnel` adds the requested permits without restarting it. `lrmcp stop` clears all permits for that process. A Windows logon task for Cloudflare should use only `start --tunnel cloudflare`.
 
 <details>
 <summary><strong>OAuth, Named Remote Tokens & Configuration Reference</strong></summary>
@@ -229,7 +231,7 @@ See [docs/connections.md](docs/connections.md) for step-by-step OpenAI, Cloudfla
 ## Workflows & External Access
 
 - **Workflows**. Save a reusable script through `workflows.save` or Studio. Each workflow is a `<namespace>/<action>.{json,js}` pair with declared runtime scopes. Studio offers enablement, source paths, per-workflow Git history, diffs and rollback. Point `workflows.directory` at a standalone Git repository. Import all or selected workflows from another repository, and bind a private remote to sync your own library. Identical imports are skipped and content conflicts leave the local library intact.
-- **Connection Status**. Inspect browser connections, provider configuration requirements, binding demand, and each transport's runtime state.
+- **Connection Status**. Inspect browser connections, provider requirements, daemon permits, binding demand, and transport state.
 - **External Access**. Manage policies for authenticated remote callers, scoped local apps and websites. Each remote connection has its own enablement and expiry. **Selected Workflows** grants exactly the selected list, including an empty list. **Disable All Callers** stops access while retaining provider configuration and individual connection settings.
 
 ---

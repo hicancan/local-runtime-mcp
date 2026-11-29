@@ -32,7 +32,7 @@ func TestHelpDescribesUnifiedCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, value := range []string{
-		"serve --transport stdio", "lrmcp start", "lrmcp stop", "lrmcp status",
+		"serve --transport stdio", "lrmcp start [--tunnel cloudflare|openai|http]", "lrmcp stop", "lrmcp status",
 		"lrmcp daemon", "lrmcp tunnel status", "lrmcp grant remote",
 		"lrmcp ui", "lrmcp audit list", "lrmcp audit search", "lrmcp audit tail", "lrmcp audit export", "lrmcp audit delete",
 		"setup browser", "setup local", "setup client", "setup oauth", "setup remote-token", config.FileName,
@@ -43,7 +43,7 @@ func TestHelpDescribesUnifiedCommands(t *testing.T) {
 			t.Fatalf("help is missing %q: %q", value, output.String())
 		}
 	}
-	for _, legacy := range []string{"connect openai", "expose cloudflare", "browser-setup", "serve --transport local", "serve --transport http", "lrmcp tunnel up", "lrmcp tunnel down", "--tunnel", "--ttl", "--model"} {
+	for _, legacy := range []string{"connect openai", "expose cloudflare", "browser-setup", "serve --transport local", "serve --transport http", "lrmcp tunnel up", "lrmcp tunnel down", "--ttl", "--model"} {
 		if strings.Contains(output.String(), legacy) {
 			t.Fatalf("help still contains removed command %q: %q", legacy, output.String())
 		}
@@ -61,7 +61,7 @@ func TestRemovedCommandsAreUnknown(t *testing.T) {
 		{"tunnel", "cloudflare"},
 		{"tunnel", "up", "cloudflare"},
 		{"tunnel", "down", "openai"},
-		{"start", "--tunnel", "cloudflare"},
+		{"start", "--tunnel", "unknown"},
 		{"start", "--ttl", "1h"},
 		{"start", "--http"},
 		{"daemon", "--tunnel", "openai"},
