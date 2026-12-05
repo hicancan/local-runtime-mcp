@@ -133,6 +133,7 @@ All SDK options use strict `snake_case` with `DisallowUnknownFields` — mismatc
   - `browser.status()` · `browser.profiles()` · `browser.use(profile)` · `browser.connect(browser_id?)` · `browser.tabs(browser_id? | { browser_id?, include_workers? }?)`
   - `browser.open(url, { profile?, active?, session_name? }?)` opens in exactly one **profile** (`edge/Default`, `chrome/Profile 6`, or a profile name): the option, else `browser.use`, else `browser.default_profile` in config, else the only profile. Several profiles and no default is an error listing them, never a guess. Returns a tab with `.profile` and `.visible`.
   - `profile: "sandbox"` is an lrmcp-owned headless browser with its own empty profile: pages always render (WebGL, animation, games), and it never sees your logins. Remote callers get only the sandbox until you grant a profile in Studio.
+  - A tab's profile comes from its browser context, matched only on exact evidence: on connect a hidden target (never in the tab strip) reads `chrome://version` to name the default profile, and every other profile is named the first time a tab opens in it. The mapping is kept per browser process in `browser-contexts.json` beside the config, so restarting lrmcp keeps it. Tabs in a profile not yet named stay hidden from remote callers.
   - `browser.tab(id)` · `browser.cdp(method, params?, browser_id?)` · `browser.cleanup()`
   - `browser.traceStart({ browser_id?, tab_id?, reload?, ignore_cache?, categories? }?)` · `browser.traceStop(file_path?, browser_id?)` (streams lossless raw trace via `IO.read` + reads exact kernel Web Performance API metrics: `ttfb_ms`, `fcp_ms`, `lcp_ms`, `dcl_ms`, `load_ms`, `cls`)
   - `tab.goto(url)` · `reload()` · `back()` · `forward()` · `close()` · `markHandoff()`
@@ -142,7 +143,7 @@ All SDK options use strict `snake_case` with `DisallowUnknownFields` — mismatc
 - **`desktop`** — Embedded Rust Windows Graphics Capture (even for covered windows) + UI Automation (zero focus stealing for observation/semantic actions; physical input borrows a revocable token with a clickable bottom-of-screen Stop pill):
   - `desktop.targets({ pid?, title?, process? }?)` · `desktop.state(opts?)` · `desktop.wait(opts)` · `desktop.action(act)` · `desktop.control("status"|"acquire"|"release", opts?)`
 - **`img` & `emitImage`** — `img.read(path, { max_bytes?, max_pixels?, crop_x?, crop_y?, crop_width?, crop_height?, max_width?, max_height? }?)` · `emitImage(imgOrShotOrPath, label?)` returns native MCP `ImageContent`.
-- **`caps` & Web Globals** — `caps.list()` · `caps.call(name, args?, browser_id?, tab_id?)` · `print(...)` · `sleep(ms)` · `setTimeout` / `clearTimeout` · `URL` / `URLSearchParams` · `atob` / `btoa` · `Intl.DateTimeFormat` / `Date.toLocale*String` (embedded IANA `tzdata`) · `help(topic?)`.
+- **`runtime` & Web Globals** — `runtime.info()` (version, host, OS, and this call's reach: read-only or not, which browser profiles) · `print(...)` · `sleep(ms)` · `setTimeout` / `clearTimeout` · `URL` / `URLSearchParams` · `atob` / `btoa` · `Intl.DateTimeFormat` / `Date.toLocale*String` (embedded IANA `tzdata`) · `help(topic?)`.
 
 </details>
 

@@ -39,7 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::BOOL;
 use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
 use windows_capture::frame::Frame;
-use windows_capture::graphics_capture_api::InternalCaptureControl;
+use windows_capture::graphics_capture_api::{GraphicsCaptureApi, InternalCaptureControl};
 use windows_capture::monitor::Monitor;
 use windows_capture::settings::{
     ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
@@ -707,15 +707,30 @@ where
     T: TryInto<windows_capture::settings::GraphicsCaptureItemType>,
 {
     let output = Arc::new(Mutex::new(None));
+    // Each session property arrived in a later Windows build (border and secondary
+    // windows only on Windows 11); setting one the system lacks fails the whole
+    // capture, so a property is set only where it exists and is otherwise left at
+    // the system default, which is what that system always does anyway.
+    let border = if GraphicsCaptureApi::is_border_settings_supported().unwrap_or(false) {
+        DrawBorderSettings::WithoutBorder
+    } else {
+        DrawBorderSettings::Default
+    };
+    let secondary = if GraphicsCaptureApi::is_secondary_windows_supported().unwrap_or(false) {
+        SecondaryWindowSettings::Include
+    } else {
+        SecondaryWindowSettings::Default
+    };
+    let cursor = match GraphicsCaptureApi::is_cursor_settings_supported() {
+        Ok(true) if cursor => CursorCaptureSettings::WithCursor,
+        Ok(true) => CursorCaptureSettings::WithoutCursor,
+        _ => CursorCaptureSettings::Default,
+    };
     let settings = Settings::new(
         item,
-        if cursor {
-            CursorCaptureSettings::WithCursor
-        } else {
-            CursorCaptureSettings::WithoutCursor
-        },
-        DrawBorderSettings::WithoutBorder,
-        SecondaryWindowSettings::Include,
+        cursor,
+        border,
+        secondary,
         MinimumUpdateIntervalSettings::Default,
         DirtyRegionSettings::Default,
         ColorFormat::Rgba8,

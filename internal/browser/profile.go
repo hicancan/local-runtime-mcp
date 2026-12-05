@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -186,18 +187,169 @@ func (b *Bridge) contextProfileLocked(browserID, contextID string) string {
 	return ""
 }
 
+// A browserContextId cannot be turned into a profile through CDP:
+// Target.getBrowserContexts lists none of the owner's profiles, and createTarget only
+// reaches the default context. So the mapping is only ever learned from exact
+// evidence: chrome://version in a hidden target names the default context's profile
+// on connect, and a tab launched into a named profile names its context. Context ids
+// live as long as the browser process, so what was learned is kept per browser run
+// (the DevToolsActivePort fingerprint) and survives lrmcp restarts.
+
 func (b *Bridge) learnContext(browserID, dir, contextID string) {
-	if contextID == "" {
+	if contextID == "" || browserID == SandboxProfile {
 		return
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if entry := b.cdpConns[browserID]; entry != nil {
-		if entry.contexts == nil {
-			entry.contexts = map[string]string{}
-		}
-		entry.contexts[dir] = contextID
+	entry := b.cdpConns[browserID]
+	if entry == nil || entry.contexts[dir] == contextID {
+		b.mu.Unlock()
+		return
 	}
+	if entry.contexts == nil {
+		entry.contexts = map[string]string{}
+	}
+	for known, id := range entry.contexts {
+		if id == contextID {
+			delete(entry.contexts, known) // one context is one profile
+		}
+	}
+	entry.contexts[dir] = contextID
+	runs := map[string]browserRun{}
+	for id, e := range b.cdpConns {
+		if id != SandboxProfile && len(e.contexts) > 0 {
+			runs[id] = browserRun{Fingerprint: e.discovered.Fingerprint, Contexts: maps.Clone(e.contexts)}
+		}
+	}
+	b.mu.Unlock()
+	b.saveContexts(runs)
+}
+
+// browserRun is what one browser process taught: profile dir -> browserContextId.
+type browserRun struct {
+	Fingerprint string            `json:"fingerprint"`
+	Contexts    map[string]string `json:"contexts"`
+}
+
+func (b *Bridge) contextsFile() string {
+	if b.stateDir == "" {
+		return ""
+	}
+	return filepath.Join(b.stateDir, "browser-contexts.json")
+}
+
+func (b *Bridge) saveContexts(runs map[string]browserRun) {
+	path := b.contextsFile()
+	if path == "" {
+		return
+	}
+	b.contextsMu.Lock()
+	defer b.contextsMu.Unlock()
+	data, err := json.MarshalIndent(runs, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if os.WriteFile(tmp, data, 0o600) == nil {
+		_ = os.Rename(tmp, path)
+	}
+}
+
+// savedContextsLocked returns what an earlier lrmcp learned about this same browser run.
+func (b *Bridge) savedContextsLocked(d DiscoveredBrowser) map[string]string {
+	path := b.contextsFile()
+	if path == "" || d.ID == SandboxProfile {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var runs map[string]browserRun
+	if json.Unmarshal(data, &runs) != nil {
+		return nil
+	}
+	if run, ok := runs[d.ID]; ok && run.Fingerprint == d.Fingerprint {
+		return run.Contexts
+	}
+	return nil
+}
+
+// identifyDefaultContext reads which profile the default context is from
+// chrome://version, opened as a hidden target that never enters the tab strip.
+func (b *Bridge) identifyDefaultContext(ctx context.Context, cl *cdpClient, d DiscoveredBrowser) error {
+	var contexts struct {
+		DefaultBrowserContextID string `json:"defaultBrowserContextId"`
+	}
+	if err := cl.Send(ctx, "", "Target.getBrowserContexts", nil, &contexts); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	known := b.contextProfileLocked(d.ID, contexts.DefaultBrowserContextID) != ""
+	b.mu.Unlock()
+	if known || contexts.DefaultBrowserContextID == "" {
+		return nil
+	}
+	var created struct {
+		TargetID string `json:"targetId"`
+	}
+	if err := cl.Send(ctx, "", "Target.createTarget", map[string]any{"url": "chrome://version/", "hidden": true}, &created); err != nil {
+		return err
+	}
+	defer func() {
+		_ = cl.Send(context.WithoutCancel(ctx), "", "Target.closeTarget", map[string]any{"targetId": created.TargetID}, nil)
+	}()
+	var attached struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := cl.Send(ctx, "", "Target.attachToTarget", map[string]any{"targetId": created.TargetID, "flatten": true}, &attached); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		var res struct {
+			Result struct {
+				Value string `json:"value"`
+			} `json:"result"`
+		}
+		err := cl.Send(ctx, attached.SessionID, "Runtime.evaluate", map[string]any{
+			"expression": "document.getElementById('profile_path')?.textContent || ''", "returnByValue": true,
+		}, &res)
+		if err == nil && res.Result.Value != "" {
+			dir, ok := profileDirOf(res.Result.Value, d.UserDataDir)
+			if !ok {
+				return fmt.Errorf("%s default context is %q, outside %q", d.Label, res.Result.Value, d.UserDataDir)
+			}
+			b.learnContext(d.ID, dir, contexts.DefaultBrowserContextID)
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s did not show its profile path in chrome://version", d.Label)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(40 * time.Millisecond):
+		}
+	}
+}
+
+// profileDirOf splits a profile path into its directory name, checking it lies
+// directly inside userDataDir (when known). Paths come from the browser's own
+// platform, so both separators are accepted and Windows-style case is ignored.
+func profileDirOf(profilePath, userDataDir string) (string, bool) {
+	clean := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(profilePath), `\`, "/"), "/")
+	i := strings.LastIndex(clean, "/")
+	if i < 0 {
+		return "", false
+	}
+	parent, dir := clean[:i], clean[i+1:]
+	if dir == "" {
+		return "", false
+	}
+	if userDataDir != "" && !strings.EqualFold(parent, strings.TrimRight(strings.ReplaceAll(userDataDir, `\`, "/"), "/")) {
+		return "", false
+	}
+	return dir, true
 }
 
 // profileContext returns the profile's browserContextId when known and the
@@ -209,22 +361,12 @@ func (b *Bridge) profileContext(ctx context.Context, cl *cdpClient, p Profile) (
 	if err := cl.Send(ctx, "", "Target.getBrowserContexts", nil, &res); err != nil {
 		return "", "", err
 	}
-	defaultCtx = res.DefaultBrowserContextID
 	b.mu.Lock()
-	entry := b.cdpConns[p.BrowserID]
-	if entry != nil {
+	if entry := b.cdpConns[p.BrowserID]; entry != nil {
 		known = entry.contexts[p.Dir]
 	}
-	var d DiscoveredBrowser
-	if entry != nil {
-		d = entry.discovered
-	}
 	b.mu.Unlock()
-	if known == "" && len(readProfiles(d)) == 1 {
-		known = defaultCtx
-		b.learnContext(p.BrowserID, p.Dir, known)
-	}
-	return known, defaultCtx, nil
+	return known, res.DefaultBrowserContextID, nil
 }
 
 // launchInProfile asks the running browser, through its own executable, to open a

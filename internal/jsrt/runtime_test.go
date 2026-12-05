@@ -3,6 +3,8 @@ package jsrt
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -17,6 +19,7 @@ import (
 	"github.com/hicancan/local-runtime-mcp/internal/capability"
 	"github.com/hicancan/local-runtime-mcp/internal/filesystem"
 	runtimeprocess "github.com/hicancan/local-runtime-mcp/internal/process"
+	"github.com/hicancan/local-runtime-mcp/internal/version"
 )
 
 func TestStatefulREPLPersistenceAndParallelPromises(t *testing.T) {
@@ -859,5 +862,36 @@ func TestBinaryFSAndScopedCapabilityIsolation(t *testing.T) {
 	wm := waited.Value.(map[string]any)
 	if wm["answer"] != float64(42) {
 		t.Fatalf("unexpected waited capability output: %+v", wm)
+	}
+}
+
+func TestRuntimeInfoNamesVersionHostAndTheCallersReach(t *testing.T) {
+	ctx := context.Background()
+	eng := NewEngine(ctx, Dependencies{Filesystem: filesystem.New()})
+	defer eng.Close()
+	run := func(opts RunOptions) map[string]any {
+		t.Helper()
+		opts.Title, opts.DoneTitle, opts.Code = "读取运行时信息", "已读取", "runtime.info()"
+		res, err := eng.Run(ctx, opts)
+		if err != nil || res.Status != "done" {
+			t.Fatalf("run: %v %#v", err, res)
+		}
+		raw, _ := json.Marshal(res.Value)
+		var out map[string]any
+		_ = json.Unmarshal(raw, &out)
+		return out
+	}
+	host, _ := os.Hostname()
+	owner := run(RunOptions{SessionID: "owner"})
+	if owner["version"] != version.Version || owner["host"] != host {
+		t.Fatalf("owner info = %#v", owner)
+	}
+	if access := owner["access"].(map[string]any); access["browser_profiles"] != "all" || access["read_only"] != false {
+		t.Fatalf("owner access = %#v", access)
+	}
+	remote := run(RunOptions{SessionID: "remote", ReadOnly: true, RemoteBrowser: true, BrowserProfiles: []string{"edge/Default"}})
+	access := remote["access"].(map[string]any)
+	if fmt.Sprint(access["browser_profiles"]) != "[sandbox edge/Default]" || access["read_only"] != true {
+		t.Fatalf("remote access = %#v", access)
 	}
 }

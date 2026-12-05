@@ -64,6 +64,10 @@ func startMockCDPServer(t *testing.T) (*httptest.Server, string) {
 				sendJSON(map[string]any{"id": req.ID, "result": map[string]any{"targetInfos": infos}})
 			case "Target.createTarget":
 				u, _ := params["url"].(string)
+				if hidden, _ := params["hidden"].(bool); hidden {
+					sendJSON(map[string]any{"id": req.ID, "result": map[string]any{"targetId": "T_HIDDEN"}})
+					continue
+				}
 				mu.Lock()
 				targetSeq++
 				id := "T_NEW_" + strings.ReplaceAll(strings.ReplaceAll(u, "https://", ""), ":", "_") + "_" + string(rune('0'+targetSeq))
@@ -203,6 +207,8 @@ func startMockCDPServer(t *testing.T) (*httptest.Server, string) {
 			case "Runtime.evaluate":
 				expr, _ := params["expression"].(string)
 				switch {
+				case strings.Contains(expr, "profile_path"):
+					sendJSON(map[string]any{"id": req.ID, "result": map[string]any{"result": map[string]any{"value": `C:\Users\me\AppData\Local\Mock\User Data\Default`}}})
 				case expr == "document.readyState":
 					sendJSON(map[string]any{"id": req.ID, "result": map[string]any{"result": map[string]any{"value": "complete"}}})
 				case strings.Contains(expr, "performance.getEntriesByType('navigation')"):

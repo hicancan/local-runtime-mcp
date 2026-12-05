@@ -42,7 +42,8 @@ type Bridge struct {
 	disableAutoCDP bool
 	cdpEndpoints   []string
 	defaultProfile string
-	sandboxDir     string
+	stateDir       string
+	contextsMu     sync.Mutex
 	unavailable    string
 	address        string
 	token          string
@@ -259,7 +260,7 @@ func Start(ctx context.Context, configuration config.Browser) (*Bridge, error) {
 		disableAutoCDP: configuration.DisableAutoCDP,
 		cdpEndpoints:   append([]string(nil), configuration.CDPEndpoints...),
 		defaultProfile: strings.TrimSpace(configuration.DefaultProfile),
-		sandboxDir:     configuration.SandboxDir,
+		stateDir:       configuration.StateDir,
 		token:          configuration.Token,
 		cdpConns:       map[string]*cdpEntry{},
 		tabOwners:      map[string]*tabOwnership{},
@@ -398,6 +399,7 @@ func (b *Bridge) refreshDiscovered(force bool) {
 			b.cdpConns[d.ID] = &cdpEntry{
 				discovered: d,
 				state:      "offline",
+				contexts:   b.savedContextsLocked(d),
 			}
 			continue
 		}
@@ -412,7 +414,7 @@ func (b *Bridge) refreshDiscovered(force bool) {
 			existing.state = "offline"
 			existing.rejectedFP = ""
 			existing.lastError = ""
-			existing.contexts = nil
+			existing.contexts = b.savedContextsLocked(d)
 		} else if existing.client != nil && !existing.client.Alive() {
 			existing.client = nil
 			existing.state = "offline"
@@ -628,6 +630,11 @@ func (b *Bridge) resolveClient(ctx context.Context, browserID string, forceRetry
 	}
 
 	cl, err := dialCDP(dialCtx, disc.ID, disc.Label, wsURL, disc.Fingerprint)
+	if err == nil && disc.ID != SandboxProfile {
+		// Before anyone gets the connection, so no caller ever sees the default
+		// profile's tabs as belonging to nobody. A failure leaves it unknown, never guessed.
+		_ = b.identifyDefaultContext(dialCtx, cl, disc)
+	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return finishDial(nil, "offline", err, false)
