@@ -68,23 +68,32 @@ func EnsureDaemon(ctx context.Context, executable string, cfg *config.Config, ov
 	if err := cmd.Start(); err != nil {
 		return false, fmt.Errorf("start detached daemon: %w", err)
 	}
-	_ = cmd.Process.Release()
-
-	deadline := time.Now().Add(8 * time.Second)
-	for time.Now().Before(deadline) {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
+	// A starting daemon is ready once it answers, and has failed if it exits first (a daemon that lost the port
+	// to another one also exits, and that one then answers). Its fate decides, not a guessed delay; the minute only
+	// bounds a daemon that stays alive without ever listening.
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	hung := time.NewTimer(time.Minute)
+	defer hung.Stop()
+	tick := time.NewTicker(40 * time.Millisecond)
+	defer tick.Stop()
+	for {
 		if transport.ProbeLocal(ctx, cfg.Local.Listen, cfg.Local.Token) {
 			return true, nil
 		}
 		select {
 		case <-ctx.Done():
 			return false, ctx.Err()
-		case <-time.After(40 * time.Millisecond):
+		case err := <-exited:
+			if transport.ProbeLocal(ctx, cfg.Local.Listen, cfg.Local.Token) {
+				return true, nil
+			}
+			return false, fmt.Errorf("detached daemon exited before answering on http://%s: %v", cfg.Local.Listen, err)
+		case <-hung.C:
+			return false, fmt.Errorf("detached daemon is running but did not answer on http://%s within a minute", cfg.Local.Listen)
+		case <-tick.C:
 		}
 	}
-	return false, fmt.Errorf("detached daemon did not become ready on http://%s within 8s", cfg.Local.Listen)
 }
 
 func daemonEnv(base []string, overrides config.Overrides) []string {
