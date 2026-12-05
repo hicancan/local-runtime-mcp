@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "minimum_chrome_version": "125",
   "name": "__MSG_extName__",
-  "version": "19.2.2",
+  "version": "19.3.0",
   "description": "__MSG_extDescription__",
   "homepage_url": "https://github.com/hicancan/local-runtime-mcp",
   "permissions": [
