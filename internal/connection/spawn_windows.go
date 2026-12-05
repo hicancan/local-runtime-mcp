@@ -3,6 +3,7 @@
 package connection
 
 import (
+	"context"
 	"os/exec"
 	"syscall"
 
@@ -16,5 +17,27 @@ func configureDetached(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW,
 		HideWindow:    true,
+	}
+}
+
+// WaitExit returns once process pid no longer exists. A daemon is gone only when
+// its process is: it still holds the audit database after its port stops answering.
+func WaitExit(ctx context.Context, pid int) error {
+	if pid <= 0 {
+		return nil
+	}
+	handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		return nil // already gone
+	}
+	defer windows.CloseHandle(handle)
+	for {
+		event, err := windows.WaitForSingleObject(handle, 20)
+		if err != nil || event == windows.WAIT_OBJECT_0 {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 	}
 }
