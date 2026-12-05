@@ -45,6 +45,7 @@ type RemoteAuthorization struct {
 	CallerID string
 	ReadOnly bool
 	Policy   audit.ToolPolicy
+	Browser  []string // granted owner browser profiles; the sandbox is implicit
 }
 
 type RemoteAuthorizer func(RemoteIdentity) (RemoteAuthorization, bool)
@@ -173,6 +174,7 @@ func NewHTTP(server *mcp.Server, cfg HTTPConfig) (*HTTPServer, error) {
 		defaultAgent := wire
 		var tokenPolicy audit.ToolPolicy
 		tokenReadOnly := false
+		var browserProfiles []string
 
 		if cfg.Authorize != nil {
 			identity := RemoteIdentity{Channel: wire}
@@ -196,6 +198,7 @@ func NewHTTP(server *mcp.Server, cfg HTTPConfig) (*HTTPServer, error) {
 			if valid {
 				callerID = permission.CallerID
 				defaultAgent, tokenReadOnly, tokenPolicy = callerID, permission.ReadOnly, permission.Policy
+				browserProfiles = permission.Browser
 			}
 		} else if cfg.InternalToken {
 			valid = bearer && len(provided) == len(cfg.BearerToken) && subtle.ConstantTimeCompare([]byte(provided), []byte(cfg.BearerToken)) == 1
@@ -248,6 +251,8 @@ func NewHTTP(server *mcp.Server, cfg HTTPConfig) (*HTTPServer, error) {
 			SessionID: sessionID,
 			ReadOnly:  tokenReadOnly,
 			Policy:    tokenPolicy,
+			Remote:    true,
+			Browser:   browserProfiles,
 		})
 		mcpHandler.ServeHTTP(writer, request.WithContext(ctx))
 	})

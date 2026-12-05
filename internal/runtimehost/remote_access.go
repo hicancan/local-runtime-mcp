@@ -197,7 +197,7 @@ func (s *grantStore) updateRemoteAccess(upd AccessUpdate) error {
 		if idx < 0 {
 			return fmt.Errorf("binding %q does not exist", upd.ID)
 		}
-		if upd.Mode != "" || upd.SetFlows || upd.Label != nil {
+		if upd.Mode != "" || upd.SetFlows || upd.Label != nil || upd.Profiles != nil {
 			return errors.New("set permissions on the caller")
 		}
 		b := &next.Bindings[idx]
@@ -237,6 +237,9 @@ func (s *grantStore) updateRemoteAccess(upd AccessUpdate) error {
 			c.Tools = slices.Compact(c.Tools)
 		} else if upd.Mode != "" && upd.Mode != "workflows" {
 			c.Tools = nil
+		}
+		if upd.Profiles != nil {
+			c.BrowserProfiles = normalizeProfiles(*upd.Profiles)
 		}
 		if err := s.checkRemote(c.RemoteGrant); err != nil {
 			return err
@@ -290,6 +293,7 @@ func (s *grantStore) authorizeRemote(identity transport.RemoteIdentity) (transpo
 			CallerID: c.ID,
 			ReadOnly: c.ReadOnly || c.Mode == "read_only",
 			Policy:   remoteFilter(c.RemoteGrant),
+			Browser:  slices.Clone(c.BrowserProfiles),
 		}, true
 	}
 	return transport.RemoteAuthorization{}, false

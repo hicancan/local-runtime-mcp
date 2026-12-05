@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/hicancan/local-runtime-mcp/internal/audit"
+	"github.com/hicancan/local-runtime-mcp/internal/browser"
 	"github.com/hicancan/local-runtime-mcp/internal/capability"
 	"github.com/hicancan/local-runtime-mcp/internal/jsrt"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -34,15 +35,20 @@ func addCapabilityTool(m *Managed, server *mcp.Server, registry *capability.Regi
 				return capabilityFailure(errors.New("tab-scoped capability input requires browser_id, tab_id and arguments")), nil
 			}
 			sid, _, _, _, _ := resolveCaller(ctx, m, request.Session, m.wire, "")
+			if meta := audit.CallMetaFromContext(ctx); meta.Remote {
+				ctx = browser.WithScope(ctx, meta.Browser)
+			}
 			res, err := registry.Invoke(ctx, capability.CallOptions{
-				Name:           definition.Name,
-				Input:          input.Arguments,
-				BrowserID:      input.BrowserID,
-				TabID:          input.TabID,
-				SessionID:      jsrt.CallerSessionID(audit.CallMetaFromContext(ctx).CallerID, sid),
-				ReadOnly:       m.isReadOnlyCall(ctx),
-				AllowLocalOnly: m.localApps,
-				Runner:         m.runtime,
+				Name:            definition.Name,
+				Input:           input.Arguments,
+				BrowserID:       input.BrowserID,
+				TabID:           input.TabID,
+				SessionID:       jsrt.CallerSessionID(audit.CallMetaFromContext(ctx).CallerID, sid),
+				ReadOnly:        m.isReadOnlyCall(ctx),
+				AllowLocalOnly:  m.localApps,
+				Runner:          m.runtime,
+				RemoteBrowser:   audit.CallMetaFromContext(ctx).Remote,
+				BrowserProfiles: audit.CallMetaFromContext(ctx).Browser,
 			})
 			if err != nil {
 				return capabilityFailure(err), nil
@@ -63,13 +69,15 @@ func addCapabilityTool(m *Managed, server *mcp.Server, registry *capability.Regi
 		}
 		sid, _, _, _, _ := resolveCaller(ctx, m, request.Session, m.wire, "")
 		res, err := registry.Invoke(ctx, capability.CallOptions{
-			Name:           definition.Name,
-			Input:          args,
-			SessionID:      jsrt.CallerSessionID(audit.CallMetaFromContext(ctx).CallerID, sid),
-			YieldMS:        capabilityDefaultYieldMS,
-			ReadOnly:       m.isReadOnlyCall(ctx),
-			AllowLocalOnly: m.localApps,
-			Runner:         m.runtime,
+			Name:            definition.Name,
+			Input:           args,
+			SessionID:       jsrt.CallerSessionID(audit.CallMetaFromContext(ctx).CallerID, sid),
+			YieldMS:         capabilityDefaultYieldMS,
+			ReadOnly:        m.isReadOnlyCall(ctx),
+			AllowLocalOnly:  m.localApps,
+			Runner:          m.runtime,
+			RemoteBrowser:   audit.CallMetaFromContext(ctx).Remote,
+			BrowserProfiles: audit.CallMetaFromContext(ctx).Browser,
 		})
 		if err != nil {
 			return capabilityFailure(err), nil

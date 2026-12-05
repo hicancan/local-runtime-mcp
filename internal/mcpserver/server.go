@@ -42,10 +42,11 @@ SDK signatures (all async unless noted):
 - fs.patch(path, [{ before?, old, new, after? }], expected_sha256) -> { path, bytes, hunks, sha256 }
 - fs.search(path, query, { regex?, case_sensitive?, include_hidden?, max_results? }?) -> { matches: [{ path, line, column, text }], truncated, skipped }
 - browser.status() -> { connected, extension_connected, instances: [{ browser_id, label, state, cdp_url, connected, extension_version }] }
+- browser.profiles() -> [{ id, browser_id, dir, name, open, default, renders }]; browser.use(profile) binds this session's profile
 - browser.connect(browser_id?); browser.tabs(browser_id? | { browser_id?, include_workers? }?) -> TabHandle[]
-- browser.open(url, { browser_id?, active?, control_id?, session_name?, group? }?) -> TabHandle; browser.tab(id) (sync); browser.cleanup()
+- browser.open(url, { profile?, active?, control_id?, session_name?, group? }?) -> TabHandle (.profile, .visible); profile "sandbox" = lrmcp-owned headless browser that always renders, never your logins; browser.tab(id) (sync); browser.cleanup()
 - browser.cdp(method, params?, browser_id?); browser.traceStart({ browser_id?, tab_id?, reload?, ignore_cache?, categories? }?); browser.traceStop(file_path? | { file_path?, browser_id? }?, browser_id?)
-- TabHandle (.id/.title/.url/.browser_id): .goto(url) | .reload() | .back() | .forward() | .close() | .markHandoff() (sync) | .snapshot({ diff?, max_elements?, max_text? }?) | .screenshot({ full_page?, clip_x?, clip_y?, clip_width?, clip_height?, scale?, locator?, padding? }?) | .eval(jsOrFn, ...args) | .cdp(method, params?) | .getByRole(role, nameOrOpts?)/.getByText/.getByLabel/.getByPlaceholder/.locator(css) -> .click()/.fill(t)/.type(t)/.press(k)/.select(o)/.check(b)/.uploadFiles(paths)/.waitFor({ timeout_ms? })/.screenshot({ scale?, padding? }?)/.nth(i) | .network({ resource_types?, url_contains?, include_preserved?, failed_only?, limit? }?) | .networkBody(req_id) | .console({ levels?, limit? }?) | .emulate({ width?, height?, mobile?, cpu_throttling_rate?, network_preset?, color_scheme?, ... }) | .css(selectorOrLoc) | .heapSnapshot(path?) | .logpoint(url, line1Based, expr, col0Based?) | .screencastStart(opts?) | .screencastStop()
+- TabHandle (.id/.title/.url/.browser_id/.profile): .goto(url) | .reload() | .back() | .forward() | .close() | .markHandoff() (sync) | .snapshot({ diff?, max_elements?, max_text? }?) | .screenshot({ full_page?, clip_x?, clip_y?, clip_width?, clip_height?, scale?, locator?, padding? }?) | .eval(jsOrFn, ...args) | .cdp(method, params?) | .getByRole(role, nameOrOpts?)/.getByText/.getByLabel/.getByPlaceholder/.locator(css) -> .click()/.fill(t)/.type(t)/.press(k)/.select(o)/.check(b)/.uploadFiles(paths)/.waitFor({ timeout_ms? })/.screenshot({ scale?, padding? }?)/.nth(i) | .network({ resource_types?, url_contains?, include_preserved?, failed_only?, limit? }?) | .networkBody(req_id) | .console({ levels?, limit? }?) | .emulate({ width?, height?, mobile?, cpu_throttling_rate?, network_preset?, color_scheme?, ... }) | .css(selectorOrLoc) | .heapSnapshot(path?) | .logpoint(url, line1Based, expr, col0Based?) | .screencastStart(opts?) | .screencastStop()
 - desktop.targets({ pid?, title?, process? }?) -> { displays, windows: [{ target_id, pid, process, title, bounds, state, active }] }; desktop.state({ target_id?, display_id?, control_id?, image?, elements?: "all"|"interactive"|"none", max_elements?, offset?, max_width?, max_height? }?); desktop.wait({ target_id, name?, role?, automation_id?, until?: "present"|"absent", timeout_ms?, image? }); desktop.action({ kind, control_id?, target_id?, state_id?, ref_id?, ... }); desktop.control("status"|"acquire"|"release", { control_id?, label? }?)
 - img.read(path, { max_bytes?, max_pixels?, max_width?, max_height?, crop_x?, crop_y?, crop_width?, crop_height? }?); emitImage(imgOrShotOrPath, label?) (sync)
 - inputFiles / inputFile: host-uploaded or generated files passed via run's optional files parameter are automatically downloaded locally and bound as inputFiles ([{ file_id, name, path, mime_type, size, sha256 }]) and inputFile (inputFiles[0] || null)
@@ -320,14 +321,16 @@ func runToolSpec(m *Managed, defaultWire string) toolSpec {
 					}
 				}
 				res, err := m.runtime.Run(ctx, jsrt.RunOptions{
-					SessionID:      jsrt.CallerSessionID(audit.CallMetaFromContext(ctx).CallerID, sid),
-					Title:          strings.TrimSpace(in.Title),
-					DoneTitle:      strings.TrimSpace(in.DoneTitle),
-					Code:           in.Code,
-					YieldMS:        in.YieldMS,
-					MaxOutputBytes: in.MaxOutputBytes,
-					ReadOnly:       readOnly,
-					InboundFiles:   stagedFiles,
+					SessionID:       jsrt.CallerSessionID(audit.CallMetaFromContext(ctx).CallerID, sid),
+					Title:           strings.TrimSpace(in.Title),
+					DoneTitle:       strings.TrimSpace(in.DoneTitle),
+					Code:            in.Code,
+					YieldMS:         in.YieldMS,
+					MaxOutputBytes:  in.MaxOutputBytes,
+					ReadOnly:        readOnly,
+					InboundFiles:    stagedFiles,
+					RemoteBrowser:   audit.CallMetaFromContext(ctx).Remote,
+					BrowserProfiles: audit.CallMetaFromContext(ctx).Browser,
 				})
 				if err != nil {
 					return nil, nil, err

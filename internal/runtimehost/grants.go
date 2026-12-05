@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/hicancan/local-runtime-mcp/internal/audit"
+	"github.com/hicancan/local-runtime-mcp/internal/browser"
 	"github.com/hicancan/local-runtime-mcp/internal/capability"
 	"github.com/hicancan/local-runtime-mcp/internal/computer"
 	"github.com/hicancan/local-runtime-mcp/internal/config"
@@ -23,6 +24,8 @@ import (
 // or admin API takes effect at once and is written back into that file, touching
 // nothing else in it (environment overrides and secrets never leave memory).
 type grantStore struct {
+	// profiles lists the owner's browser profiles a remote caller can be granted.
+	profiles            func() []browser.Profile
 	mu                  sync.RWMutex
 	bySite              map[string]config.WebGrant
 	remote              config.RemoteGrants
@@ -243,8 +246,22 @@ func (s *grantStore) set(g config.WebGrant) error {
 	return nil
 }
 
+// normalizeProfiles keeps a grant's owner profiles sorted and unique; the sandbox
+// is never listed because every caller already has it.
+func normalizeProfiles(profiles []string) []string {
+	out := make([]string, 0, len(profiles))
+	for _, p := range profiles {
+		if p = strings.TrimSpace(p); p != "" && p != browser.SandboxProfile {
+			out = append(out, p)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 func (s *grantStore) setRemote(target string, g config.RemoteGrant) error {
 	g.Mode = g.EffectiveMode()
+	g.BrowserProfiles = normalizeProfiles(g.BrowserProfiles)
 	g.Tools = slices.Clone(g.Tools)
 	slices.Sort(g.Tools)
 	g.Tools = slices.Compact(g.Tools)

@@ -130,8 +130,9 @@ const [snap, css, reqs] = await Promise.all([
   - `fs.patch(path, [{ before?, old, new, after? }], expected_sha256)`
   - `fs.search(path, query, { regex?, case_sensitive?, include_hidden?, max_results? }?)`
 - **`browser` 与 `TabHandle`** — 原生浏览器根级 CDP（自动发现 Edge/Chrome `DevToolsActivePort`）：
-  - `browser.status()` · `browser.connect(browser_id?)` · `browser.tabs(browser_id? | { browser_id?, include_workers? }?)`
-  - `browser.open(url, { browser_id?, active?, session_name? }?)`（先建 `about:blank` → 附着开全观测域 → `Page.navigate` → 等加载完毕，零竞态不漏主文档）
+  - `browser.status()` · `browser.profiles()` · `browser.use(profile)` · `browser.connect(browser_id?)` · `browser.tabs(browser_id? | { browser_id?, include_workers? }?)`
+  - `browser.open(url, { profile?, active?, session_name? }?)` 在唯一确定的**浏览器身份**里开页（`edge/Default`、`chrome/Profile 6` 或身份名）：先看参数，再看 `browser.use`，再看配置里的 `browser.default_profile`，只有一个身份时就用它；有多个又没设默认会直接报错并列出可选项，绝不猜。返回的标签带 `.profile` 和 `.visible`。
+  - `profile: "sandbox"` 是 lrmcp 自管的无头浏览器，资料目录独立且是空的：页面始终出帧（WebGL、动画、游戏都能试玩），也碰不到你的任何登录。远程调用方默认只有沙盒，要操作你已登录的身份得在 Studio 里单独授权。
   - `browser.tab(id)` · `browser.cdp(method, params?, browser_id?)` · `browser.cleanup()`
   - `browser.traceStart({ browser_id?, tab_id?, reload?, ignore_cache?, categories? }?)` · `browser.traceStop(file_path?, browser_id?)`（`IO.read` 无损落盘原始轨迹 + 直接读取浏览器内核 Web Performance API：`ttfb_ms`、`fcp_ms`、`lcp_ms`、`dcl_ms`、`load_ms`、`cls`）
   - `tab.goto(url)` · `reload()` · `back()` · `forward()` · `close()` · `markHandoff()`

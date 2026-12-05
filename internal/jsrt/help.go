@@ -8,7 +8,7 @@ Topics: proc, fs, browser, tab, locator, desktop, img, files, workflows, utils
 Quick reference:
 - proc:    proc.run(program, args?, opts?) | proc.run({ cmd, shell?, cwd?, env?, stdin?, timeout_seconds?, max_output_tokens?, yield_time_ms?, io_mode? }) | proc.continue(opts) | proc.kill(session_id)
 - fs:      fs.list(path, opts?) | fs.stat(path, opts?) | fs.read(path, { start_line?, end_line?, line_count?, max_bytes?, with_sha256? }) | fs.write(path, content, opts?) | fs.patch(path, hunks, expected_sha256) | fs.search(path, query, opts?)
-- browser: browser.status() | browser.connect(browser_id?) | browser.tabs(browser_idOrOpts?) | browser.open(url, opts?) | browser.tab(id) | browser.cdp(method, params?, browser_id?) | browser.traceStart(opts?) | browser.traceStop(file_path?, browser_id?) | browser.cleanup()
+- browser: browser.status() | browser.profiles() | browser.use(profile) | browser.connect(browser_id?) | browser.tabs(browser_idOrOpts?) | browser.open(url, opts?) | browser.tab(id) | browser.cdp(method, params?, browser_id?) | browser.traceStart(opts?) | browser.traceStop(file_path?, browser_id?) | browser.cleanup()
 - tab:     tab.goto(url) | reload() | back() | forward() | close() | markHandoff() | snapshot(opts?) | screenshot(opts?) | eval(jsOrFn, ...args) | cdp(method, params?) | getByRole/getByText/getByLabel/getByPlaceholder/locator | click/fill/press/scroll/handleDialog | network(filter?) | networkBody(req_id) | console(filter?) | emulate(opts) | css(selectorOrLoc) | heapSnapshot(file_path?) | logpoint(url, line, expr, col?) | screencastStart(opts?) | screencastStop()
 - desktop: desktop.targets(opts?) | desktop.state(opts?) | desktop.wait(opts) | desktop.action(act) | desktop.control(kindOrOpts, opts?)
 - img:     img.read(path, opts?) | emitImage(imgOrShotOrPath, label?)
@@ -60,12 +60,23 @@ Example:
 	"browser": `browser SDK (native browser-level CDP; all methods except browser.tab return Promises):
 - browser.status()
   Returns: { configured, connected, address, extension_connected, instances: [{ browser_id, label, browser, state, cdp_url, connected, extension_version, last_seen }] }
+- browser.profiles()
+  Returns: [{ id, browser_id, dir, name, open, default, renders }] — every profile of every running browser plus "sandbox".
+  A profile ("edge/Default", "chrome/Profile 6") is an identity: its own cookies, logins and extensions.
+  renders: "when_visible" for your profiles (background or covered tabs draw no frames), "always" for the sandbox.
+- browser.use(profile) -> Profile; later opens and browser_id-less calls in this session use it.
+  profile accepts an id, a profile name or a profile directory; ambiguity is an error, never a guess.
 - browser.connect(browser_id?)
-  Connects to Edge/Chrome DevToolsActivePort (browser_id e.g. "edge" or "chrome").
+  Connects to Edge/Chrome DevToolsActivePort (browser_id e.g. "edge" or "chrome"; omitted = the default profile's browser).
 - browser.tabs(browser_id? | { browser_id?, include_workers? }?)
-  Returns: TabHandle[] (each has .id, .target_id, .browser_id, .type, .title, .url, .active, .handed_off + tab methods)
-- browser.open(url, { browser_id?, active?, control_id?, session_name?, group? }?)
-  Returns: TabHandle (temporary tab auto-reclaimed on session(done) unless tab.markHandoff() is called)
+  Returns: TabHandle[] (each has .id, .target_id, .browser_id, .profile, .type, .title, .url, .active, .handed_off + tab methods)
+- browser.open(url, { profile?, active?, control_id?, session_name?, group? }?)
+  Opens in exactly one profile: opts.profile, else browser.use(), else config browser.default_profile, else the only profile.
+  "sandbox" is an lrmcp-owned headless browser with its own empty profile: always renders (WebGL, animation, games), never your logins.
+  A non-default profile receives the tab through its browser, which brings that profile's window forward.
+  Returns: TabHandle with .profile and .visible (false means the page draws no frames now; use "sandbox" to watch it render).
+  Temporary tabs are reclaimed on session(done) unless tab.markHandoff() is called.
+  Remote callers get only "sandbox" unless the owner grants a profile in Studio.
 - browser.tab(tab_id) -> synchronous TabHandle wrapper for a known tab ID
 - browser.cdp(method, params?, browser_id?) -> raw browser-root CDP command
 - browser.traceStart({ browser_id?, tab_id?, reload?, ignore_cache?, categories? }?) -> browser-process-level Tracing.start
@@ -73,7 +84,7 @@ Example:
 - browser.cleanup() -> closes all non-handed-off tabs opened in this session`,
 
 	"tab": `TabHandle methods (returned by browser.tabs() / browser.open() / browser.tab(id)):
-Properties: id, target_id, browser_id, type, title, url, active, handed_off
+Properties: id, target_id, browser_id, profile, visible (after open), type, title, url, active, handed_off
 Navigation & lifecycle:
 - tab.goto(url) | tab.reload() | tab.back() | tab.forward() | tab.close()
 - tab.markHandoff() (sync; keeps tab open for the user after session(done))

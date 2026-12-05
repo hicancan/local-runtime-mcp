@@ -22,7 +22,7 @@ func startMockCDPServer(t *testing.T) (*httptest.Server, string) {
 	t.Helper()
 	var mu sync.Mutex
 	targets := map[string]map[string]any{
-		"T1": {"targetId": "T1", "type": "page", "title": "Home", "url": "https://example.com"},
+		"T1": {"targetId": "T1", "type": "page", "title": "Home", "url": "https://example.com", "browserContextId": "CTX-DEFAULT"},
 	}
 	targetSeq := 0
 	docRequested := map[string]bool{}
@@ -67,7 +67,7 @@ func startMockCDPServer(t *testing.T) (*httptest.Server, string) {
 				mu.Lock()
 				targetSeq++
 				id := "T_NEW_" + strings.ReplaceAll(strings.ReplaceAll(u, "https://", ""), ":", "_") + "_" + string(rune('0'+targetSeq))
-				targets[id] = map[string]any{"targetId": id, "type": "page", "title": "", "url": u}
+				targets[id] = map[string]any{"targetId": id, "type": "page", "title": "", "url": u, "browserContextId": "CTX-DEFAULT"}
 				mu.Unlock()
 				sendJSON(map[string]any{"id": req.ID, "result": map[string]any{"targetId": id}})
 			case "Target.closeTarget":
@@ -234,6 +234,10 @@ func startMockCDPServer(t *testing.T) (*httptest.Server, string) {
 				sendJSON(map[string]any{"id": req.ID, "result": map[string]any{}})
 			case "Debugger.setBreakpointByUrl":
 				sendJSON(map[string]any{"id": req.ID, "result": map[string]any{"breakpointId": "bp-1"}})
+			case "Target.getBrowserContexts":
+				sendJSON(map[string]any{"id": req.ID, "result": map[string]any{"browserContextIds": []string{}, "defaultBrowserContextId": "CTX-DEFAULT"}})
+			case "Target.getTargetInfo":
+				sendJSON(map[string]any{"id": req.ID, "result": map[string]any{"targetInfo": map[string]any{"targetId": params["targetId"], "browserContextId": "CTX-DEFAULT"}}})
 			default:
 				sendJSON(map[string]any{"id": req.ID, "result": map[string]any{}})
 			}
@@ -362,7 +366,7 @@ func TestBrowserLevelCDPEngineFullSuite(t *testing.T) {
 	}
 
 	// Concurrent Open (captures main Document request via about:blank -> attach -> Page.navigate) + MarkHandoff + CleanupSessionTabs
-	tA, err := bridge.OpenWithOptions(ctx, OpenOptions{BrowserID: "cdp-1", URL: "https://a.test", SessionID: "s1"})
+	tA, err := bridge.OpenWithOptions(ctx, OpenOptions{Profile: "cdp-1/Default", URL: "https://a.test", SessionID: "s1"})
 	if err != nil {
 		t.Fatalf("Open A failed: %v", err)
 	}
@@ -382,7 +386,7 @@ func TestBrowserLevelCDPEngineFullSuite(t *testing.T) {
 	if !foundMainDoc {
 		t.Fatalf("expected main document request captured in tab.network() on Open, got %#v", aReqs)
 	}
-	tB, err := bridge.OpenWithOptions(ctx, OpenOptions{BrowserID: "cdp-1", URL: "https://b.test", SessionID: "s1"})
+	tB, err := bridge.OpenWithOptions(ctx, OpenOptions{Profile: "cdp-1/Default", URL: "https://b.test", SessionID: "s1"})
 	if err != nil {
 		t.Fatalf("Open B failed: %v", err)
 	}

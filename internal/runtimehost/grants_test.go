@@ -3,6 +3,7 @@ package runtimehost
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -389,6 +390,18 @@ func TestCallerPoliciesAndBearerIssuanceOverHTTP(t *testing.T) {
 	}
 	assertToolCount(owner, 0)
 	assertToolCount(other, 3)
+	if _, err := host.SetAccess(AccessUpdate{Kind: "remote", ID: "other", Profiles: &[]string{"edge/Default", "sandbox", " edge/Default"}}); err != nil {
+		t.Fatal(err)
+	}
+	if a, ok := host.AuthorizeRemote(transport.RemoteIdentity{Kind: "bearer", Channel: "http", Subject: second}); !ok || strings.Join(a.Browser, ",") != "edge/Default" {
+		t.Fatalf("granted browser profiles must reach the caller, deduplicated and without the implicit sandbox: %+v", a.Browser)
+	}
+	res, err = other.CallTool(ctx, &mcp.CallToolParams{Name: "run", Arguments: map[string]any{
+		"title": "Probe browser scope", "code": `await browser.open("https://example.com/", { profile: "chrome/Profile 1" })`,
+	}})
+	if err != nil || !res.IsError || !strings.Contains(fmt.Sprint(res.Content[0]), "not granted") {
+		t.Fatalf("a remote caller must not open in an ungranted profile: %+v (%v)", res, err)
+	}
 	if _, err := host.RemoveRemoteAccess("binding", "bearer:first"); err != nil {
 		t.Fatal(err)
 	}

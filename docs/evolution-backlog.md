@@ -25,8 +25,4 @@
 
 ## 待正演条目
 
-### [2026-12-05] 后台标签页不出帧：WebGL/动画应用无法被代理亲自试玩
-- **现象 / 证据**：`browser.open('https://studev.cn/map/', { active: true })` 默认开在 Chrome，页面 `visibilityState === 'hidden'`，1 秒内 `requestAnimationFrame` 0 帧；截图是冻结画面，键盘移动无效，按住拖动时每个 `Input.dispatchMouseEvent(mouseMoved)` 阻塞约 5 s（等待永远不来的帧确认）。改用 `browser.cdp('Target.createTarget', { newWindow: true }, 'edge')` 并 `Browser.setWindowBounds` 后可见、约 33 fps，交互正常。
-- **根因判断**：代理标签页开在用户窗口里的非前台位置（或被遮挡/最小化的窗口），浏览器按不可见页面节流渲染；`active` 只切换窗口内的标签，不保证页面可见。新窗口默认尺寸也只有 749×207。
-- **理想正演方案**：代理任务的标签页统一放进代理自己的可见窗口（`newWindow`，固定合理尺寸，不抢焦点、不碰用户已有标签），由 session 回收；`open` 返回时报告 `visibilityState` 与帧率，不可见时直接报错而不是给出冻结截图；同时明确默认浏览器的选择规则（用户指定 Edge 时不应落到 Chrome）。
-
+（暂无待处理条目。）

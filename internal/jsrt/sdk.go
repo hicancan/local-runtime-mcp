@@ -675,6 +675,38 @@ func (v *sessionVM) buildBrowserSDK() goja.Value {
 			return toPlain(b.Status()), nil
 		})
 	})
+	_ = obj.Set("profiles", func(call goja.FunctionCall) goja.Value {
+		if b == nil {
+			return v.rejected(errors.New("browser engine unavailable"))
+		}
+		if err := rejectExtraArgs(call, 0, `browser.profiles()`); err != nil {
+			return v.rejected(err)
+		}
+		return v.spawnAsync("browser.profiles", "", func(ctx context.Context) (any, error) {
+			return toPlain(b.Profiles(ctx)), nil
+		})
+	})
+	_ = obj.Set("use", func(call goja.FunctionCall) goja.Value {
+		const sig = `browser.use(profile)`
+		if b == nil {
+			return v.rejected(errors.New("browser engine unavailable"))
+		}
+		if err := rejectExtraArgs(call, 1, sig); err != nil {
+			return v.rejected(err)
+		}
+		ref, err := requireNonEmptyStringArg(call, 0, "profile", sig)
+		if err != nil {
+			return v.rejected(err)
+		}
+		return v.spawnAsync("browser.use", ref, func(ctx context.Context) (any, error) {
+			p, err := b.ResolveProfile(ctx, ref)
+			if err != nil {
+				return nil, err
+			}
+			v.browserProfile.Store(&p)
+			return toPlain(p), nil
+		})
+	})
 	_ = obj.Set("connect", func(call goja.FunctionCall) goja.Value {
 		const sig = `browser.connect(browser_id?)`
 		if b == nil {
@@ -687,6 +719,7 @@ func (v *sessionVM) buildBrowserSDK() goja.Value {
 		if err != nil {
 			return v.rejected(err)
 		}
+		browserID = v.boundBrowser(browserID)
 		return v.spawnAsync("browser.connect", browserID, func(ctx context.Context) (any, error) {
 			inst, err := b.Connect(ctx, browserID)
 			return toPlain(inst), err
@@ -729,6 +762,7 @@ func (v *sessionVM) buildBrowserSDK() goja.Value {
 			}
 			includeWorkers = opts.IncludeWorkers
 		}
+		browserID = v.boundBrowser(browserID)
 		return v.spawnAsync("browser.tabs", browserID, func(ctx context.Context) (any, error) {
 			tabs, err := b.TabsWithOptions(ctx, browserID, includeWorkers)
 			if err != nil {
@@ -754,7 +788,7 @@ func (v *sessionVM) buildBrowserSDK() goja.Value {
 		})
 	})
 	_ = obj.Set("open", func(call goja.FunctionCall) goja.Value {
-		const sig = `browser.open(url, { browser_id?, active?, control_id?, session_name?, group? }?)`
+		const sig = `browser.open(url, { profile?, active?, control_id?, session_name?, group? }?)`
 		if v.isReadOnly() && !v.policy.has("browser") {
 			return v.rejected(errors.New("read-only grant forbids browser.open"))
 		}
@@ -772,7 +806,7 @@ func (v *sessionVM) buildBrowserSDK() goja.Value {
 			return v.rejected(err)
 		}
 		var opts struct {
-			BrowserID   string `json:"browser_id"`
+			Profile     string `json:"profile"`
 			Active      bool   `json:"active"`
 			ControlID   string `json:"control_id"`
 			SessionName string `json:"session_name"`
@@ -785,9 +819,13 @@ func (v *sessionVM) buildBrowserSDK() goja.Value {
 		}
 		groupName := firstNonEmpty(opts.SessionName, opts.Group)
 		sid := v.currentSessionID()
+		profile := opts.Profile
+		if bound := v.browserProfile.Load(); profile == "" && bound != nil {
+			profile = bound.ID
+		}
 		return v.spawnAsync("browser.open", clipStr(urlStr, 90), func(ctx context.Context) (any, error) {
 			return b.OpenWithOptions(ctx, browser.OpenOptions{
-				BrowserID:   opts.BrowserID,
+				Profile:     profile,
 				URL:         urlStr,
 				Active:      opts.Active,
 				ControlID:   opts.ControlID,
@@ -837,6 +875,7 @@ func (v *sessionVM) buildBrowserSDK() goja.Value {
 		if err != nil {
 			return v.rejected(err)
 		}
+		browserID = v.boundBrowser(browserID)
 		return v.spawnAsync("browser.cdp", method, func(ctx context.Context) (any, error) {
 			return b.RawCDP(ctx, browserID, "", method, params)
 		})
@@ -857,6 +896,9 @@ func (v *sessionVM) buildBrowserSDK() goja.Value {
 			if err := decodeStrictObj(call.Arguments[0], &opts, sig); err != nil {
 				return v.rejected(err)
 			}
+		}
+		if opts.TabID == "" {
+			opts.BrowserID = v.boundBrowser(opts.BrowserID)
 		}
 		return v.spawnAsync("browser.traceStart", opts.BrowserID, func(ctx context.Context) (any, error) {
 			return map[string]any{"tracing": true}, b.TraceStart(ctx, opts)
@@ -902,6 +944,7 @@ func (v *sessionVM) buildBrowserSDK() goja.Value {
 				browserID = bid
 			}
 		}
+		browserID = v.boundBrowser(browserID)
 		return v.spawnAsync("browser.traceStop", filePath, func(ctx context.Context) (any, error) {
 			res, err := b.TraceStop(ctx, browserID, filePath)
 			return toPlain(res), err
@@ -920,6 +963,15 @@ func (v *sessionVM) buildBrowserSDK() goja.Value {
 	return obj
 }
 
+// boundBrowser fills an omitted browser_id with the browser of the profile chosen
+// by browser.use; with neither, the bridge resolves the default profile.
+func (v *sessionVM) boundBrowser(browserID string) string {
+	if bound := v.browserProfile.Load(); browserID == "" && bound != nil {
+		return bound.BrowserID
+	}
+	return browserID
+}
+
 func (v *sessionVM) makeTabHandle(tab browser.Tab) goja.Value {
 	b := v.deps.Browser
 	obj := v.vm.NewObject()
@@ -930,6 +982,10 @@ func (v *sessionVM) makeTabHandle(tab browser.Tab) goja.Value {
 	_ = obj.Set("title", tab.Title)
 	_ = obj.Set("url", tab.URL)
 	_ = obj.Set("active", tab.Active)
+	_ = obj.Set("profile", tab.Profile)
+	if tab.Visible != nil {
+		_ = obj.Set("visible", *tab.Visible)
+	}
 	_ = obj.Set("handed_off", tab.HandedOff)
 
 	tabID := tab.ID
@@ -1887,15 +1943,18 @@ func (v *sessionVM) buildWorkflowsSDK() goja.Value {
 			return v.rejected(err)
 		}
 		return v.spawnAsync("workflows.call", name, func(ctx context.Context) (any, error) {
+			profiles, scoped := browser.ScopeOf(ctx)
 			res, err := reg.Invoke(ctx, capability.CallOptions{
-				Name:           name,
-				Input:          args,
-				BrowserID:      browserID,
-				TabID:          tabID,
-				SessionID:      v.currentSessionID(),
-				ReadOnly:       v.isReadOnly(),
-				AllowLocalOnly: v.deps.LocalApps,
-				Runner:         v.engine,
+				Name:            name,
+				Input:           args,
+				BrowserID:       browserID,
+				TabID:           tabID,
+				SessionID:       v.currentSessionID(),
+				ReadOnly:        v.isReadOnly(),
+				AllowLocalOnly:  v.deps.LocalApps,
+				Runner:          v.engine,
+				RemoteBrowser:   scoped,
+				BrowserProfiles: profiles,
 			})
 			if err != nil {
 				return nil, err

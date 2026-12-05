@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hicancan/local-runtime-mcp/internal/browser"
 )
 
 const (
@@ -60,6 +62,9 @@ type RunOptions struct {
 	MaxOutputBytes int
 	ReadOnly       bool
 	InboundFiles   []InboundFile
+	// RemoteBrowser limits every browser call of the cell to the sandbox plus BrowserProfiles.
+	RemoteBrowser   bool
+	BrowserProfiles []string
 }
 
 // WaitOptions configures awaiting, polling, or terminating a running cell.
@@ -128,6 +133,9 @@ func newCellRun(parent context.Context, opts RunOptions) *cellRun {
 	}
 	if maxOut > maxOutBytesLimit {
 		maxOut = maxOutBytesLimit
+	}
+	if opts.RemoteBrowser {
+		parent = browser.WithScope(parent, opts.BrowserProfiles)
 	}
 	ctx, cancel := context.WithCancel(parent)
 	c := &cellRun{

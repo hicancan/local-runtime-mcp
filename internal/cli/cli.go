@@ -255,7 +255,7 @@ func tunnelCmd(ctx context.Context, args []string, stdout, stderr io.Writer, con
 }
 
 func grantCmd(ctx context.Context, args []string, stdout, stderr io.Writer, configPath string) error {
-	const form = "grant remote CALLER_ID --mode full|read_only|workflows [--tool NAME]"
+	const form = "grant remote CALLER_ID --mode full|read_only|workflows [--tool NAME] [--browser-profile BROWSER/DIR]"
 	if len(args) < 2 || args[0] != "remote" {
 		return errors.New("grant requires: lrmcp " + form)
 	}
@@ -265,6 +265,8 @@ func grantCmd(ctx context.Context, args []string, stdout, stderr io.Writer, conf
 	readOnly := flags.Bool("read-only", false, "restrict this caller to read-only tools")
 	var tools stringList
 	flags.Var(&tools, "tool", "allowlisted tool name (repeatable; workflows mode with no names grants none)")
+	var profiles stringList
+	flags.Var(&profiles, "browser-profile", "owner browser profile the caller may drive, e.g. edge/Default (repeatable; the headless sandbox is always granted)")
 	localFlags := addLocalFlags(flags)
 	if err := flags.Parse(args[2:]); err != nil {
 		return err
@@ -281,7 +283,7 @@ func grantCmd(ctx context.Context, args []string, stdout, stderr io.Writer, conf
 	if err != nil {
 		return err
 	}
-	grant := config.RemoteGrant{Mode: *mode, ReadOnly: *readOnly, Tools: tools}
+	grant := config.RemoteGrant{Mode: *mode, ReadOnly: *readOnly, Tools: tools, BrowserProfiles: profiles}
 	grant.Mode = grant.EffectiveMode()
 	switch grant.Mode {
 	case "full", "read_only", "workflows":
@@ -293,6 +295,8 @@ func grantCmd(ctx context.Context, args []string, stdout, stderr io.Writer, conf
 	}
 	slices.Sort(grant.Tools)
 	grant.Tools = slices.Compact(grant.Tools)
+	slices.Sort(grant.BrowserProfiles)
+	grant.BrowserProfiles = slices.Compact(grant.BrowserProfiles)
 
 	if cfg.Local.Token != "" && transport.ProbeLocal(ctx, cfg.Local.Listen, cfg.Local.Token) {
 		var resp struct {
@@ -650,7 +654,7 @@ Usage:
   lrmcp status                                       Inspect live daemon, browser profiles, and tunnels
   lrmcp daemon                                       Run the daemon in the foreground
   lrmcp tunnel status                                Inspect tunnel state and active binding counts
-  lrmcp grant remote CALLER_ID --mode full|read_only|workflows [--tool NAME]
+  lrmcp grant remote CALLER_ID --mode full|read_only|workflows [--tool NAME] [--browser-profile BROWSER/DIR]
   lrmcp ui [--no-open]                               Open local Sovereign Activity & Audit Studio
   lrmcp audit list [--limit N] [--agent ID] [--assignee ID] [--parent ID] [--status ST]  List audited sessions/tasks
   lrmcp audit events [--session ID] [--compact]      List recorded tool calls & notes

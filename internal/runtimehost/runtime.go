@@ -102,6 +102,9 @@ func Start(ctx context.Context, cfg *config.Config) (*Host, error) {
 		return nil, err
 	}
 
+	if cfg.Path != "" {
+		cfg.Browser.SandboxDir = filepath.Join(filepath.Dir(cfg.Path), "browser-sandbox")
+	}
 	bridge, err := browser.Start(ctx, cfg.Browser)
 	if err != nil {
 		cancel()
@@ -223,6 +226,15 @@ func Start(ctx context.Context, cfg *config.Config) (*Host, error) {
 	}
 	grants := newGrantStore(cfg.Grants.Web, cfg.Grants.Remote, cfg.Grants.Clients, cfg.Path, registry, machine, controller, auditStore)
 	grants.httpChannel = cfg.RemoteChannel()
+	grants.profiles = func() []browser.Profile {
+		var owned []browser.Profile
+		for _, p := range bridge.Profiles(context.Background()) {
+			if p.ID != browser.SandboxProfile {
+				owned = append(owned, p)
+			}
+		}
+		return owned
+	}
 	grants.publicBearerDigest = config.RemoteTokenDigest(cfg.HTTP.BearerToken)
 	grants.oauthClients = make(map[string]struct{}, len(cfg.HTTP.OAuth.Clients))
 	if cfg.HTTP.Auth == "oauth" {

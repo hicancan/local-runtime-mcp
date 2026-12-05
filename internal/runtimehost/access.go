@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hicancan/local-runtime-mcp/internal/browser"
 	"github.com/hicancan/local-runtime-mcp/internal/capability"
 	"github.com/hicancan/local-runtime-mcp/internal/config"
 )
@@ -27,6 +28,7 @@ type AccessEntry struct {
 	State      string          `json:"state"`
 	Mode       string          `json:"mode"`
 	Workflows  []string        `json:"workflows,omitempty"`
+	Profiles   []string        `json:"browser_profiles,omitempty"`
 	ExpiresAt  int64           `json:"expires_at,omitempty"`
 	TTLSeconds int64           `json:"ttl_remaining_seconds,omitempty"`
 	Bindings   []AccessBinding `json:"bindings,omitempty"`
@@ -45,6 +47,7 @@ type AccessSnapshot struct {
 	Entries            []AccessEntry           `json:"entries"`
 	Tunnels            []TunnelStatus          `json:"tunnels"`
 	AvailableWorkflows []capability.Definition `json:"available_workflows"`
+	AvailableProfiles  []browser.Profile       `json:"available_profiles"`
 	ActiveExternal     int                     `json:"active_external"`
 }
 
@@ -59,6 +62,8 @@ type AccessUpdate struct {
 	Targets    map[string]string `json:"targets,omitempty"`
 	SetFlows   bool              `json:"set_workflows,omitempty"`
 	TTLSeconds *int64            `json:"ttl_seconds,omitempty"`
+	// Profiles replaces a remote caller's granted owner browser profiles when present.
+	Profiles *[]string `json:"browser_profiles,omitempty"`
 }
 
 // normalizeSiteInput accepts "studev.cn", "https://studev.cn", or "http://127.0.0.1:4321"
@@ -144,6 +149,10 @@ func (s *grantStore) accessSnapshot() AccessSnapshot {
 	s.mu.RUnlock()
 
 	sort.Slice(sites, func(i, j int) bool { return sites[i].Site < sites[j].Site })
+	profiles := []browser.Profile{}
+	if s.profiles != nil {
+		profiles = append(profiles, s.profiles()...)
+	}
 	sort.Slice(remote.Callers, func(i, j int) bool { return remote.Callers[i].ID < remote.Callers[j].ID })
 	sort.Slice(remote.Bindings, func(i, j int) bool { return remote.Bindings[i].ID < remote.Bindings[j].ID })
 	entries := make([]AccessEntry, 0, len(sites)+len(clients)+len(remote.Callers))
@@ -164,7 +173,7 @@ func (s *grantStore) accessSnapshot() AccessSnapshot {
 		e := AccessEntry{
 			Kind: "remote", ID: caller.ID, Label: label, Channel: "remote",
 			Enabled: state == "active", Configured: true, Removable: true,
-			State: state, Mode: caller.EffectiveMode(), Workflows: caller.Tools,
+			State: state, Mode: caller.EffectiveMode(), Workflows: caller.Tools, Profiles: caller.BrowserProfiles,
 			ExpiresAt: caller.ExpiresAt, TTLSeconds: remainingTTL(caller.ExpiresAt),
 		}
 		for _, binding := range remote.Bindings {
@@ -251,6 +260,7 @@ func (s *grantStore) accessSnapshot() AccessSnapshot {
 		Entries:            entries,
 		Tunnels:            tunnels,
 		AvailableWorkflows: avail,
+		AvailableProfiles:  profiles,
 		ActiveExternal:     activeCount,
 	}
 }
