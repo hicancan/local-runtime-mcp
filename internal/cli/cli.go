@@ -188,15 +188,17 @@ func stopCmd(ctx context.Context, args []string, stdout, stderr io.Writer, confi
 	if !transport.ProbeLocal(ctx, cfg.Local.Listen, cfg.Local.Token) {
 		return writeJSON(stdout, map[string]any{"stopped": true, "was_running": false})
 	}
-	if err := transport.AdminRequest(ctx, cfg.Local.Listen, cfg.Local.Token, http.MethodPost, "/admin/shutdown", nil, nil); err != nil {
+	var shutdown struct {
+		PID int `json:"pid"`
+	}
+	if err := transport.AdminRequest(ctx, cfg.Local.Listen, cfg.Local.Token, http.MethodPost, "/admin/shutdown", nil, &shutdown); err != nil {
 		return err
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if !transport.ProbeLocal(ctx, cfg.Local.Listen, cfg.Local.Token) {
-			break
-		}
-		time.Sleep(40 * time.Millisecond)
+	// Stopped means the process exited and released its files, not merely that its port went quiet.
+	waitCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if err := connection.WaitExit(waitCtx, shutdown.PID); err != nil {
+		return fmt.Errorf("daemon %d did not exit: %w", shutdown.PID, err)
 	}
 	return writeJSON(stdout, map[string]any{"stopped": true, "was_running": true})
 }
