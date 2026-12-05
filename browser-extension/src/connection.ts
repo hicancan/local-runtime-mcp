@@ -1,3 +1,9 @@
+// A rejection names lrmcp's version when the extension is not that version: lrmcp
+// has written that version's files here, so a reload brings the extension level.
+export class BridgeRejected extends Error {
+  constructor(message: string, readonly version?: string) { super(message); }
+}
+
 // WebSocket messages reset Chromium MV3's idle timer (Chromium 116+). The
 // bridge sends one keepalive every 20 seconds; no tab/debugger is retained.
 export function commandStream(address: string, token: string, peer: Record<string, unknown>, signal: AbortSignal,
@@ -23,7 +29,7 @@ export function commandStream(address: string, token: string, peer: Record<strin
       try {
         if (typeof event.data !== 'string' || event.data.length > 32 * 1024 * 1024) throw new Error('invalid bridge message');
         const message = JSON.parse(event.data);
-        if (message.type === 'error') throw new Error(message.error || 'browser bridge rejected connection');
+        if (message.type === 'error') throw new BridgeRejected(message.error || 'browser bridge rejected connection', typeof message.version === 'string' ? message.version : undefined);
         if (!authenticated) {
           if (message.type !== 'ready' || typeof message.bridge_id !== 'string' || !message.bridge_id) throw new Error('invalid bridge authentication response');
           authenticated = true; ready(message.bridge_id);

@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// DiscoveredBrowser describes one local Chromium browser exposing browser-level CDP.
+// DiscoveredBrowser describes one browser exposing its remote debugging port.
 type DiscoveredBrowser struct {
 	ID          string
 	Label       string
@@ -23,18 +23,19 @@ type DiscoveredBrowser struct {
 	HTTPURL     string
 	Fingerprint string
 	Source      string
-	UserDataDir string   // owner of DevToolsActivePort and Local State; empty for configured endpoints
-	Executables []string // absolute paths, or bare names resolved on PATH
+	UserDataDir string // owner of DevToolsActivePort and Local State; empty for configured endpoints
 }
 
-type activePortCandidate struct {
+// browserInstall is one Chromium install this platform knows by its user-data-dir:
+// where its profiles live, whether or not it is running or exposes a port.
+type browserInstall struct {
 	id          string
 	label       string
-	path        string
-	executables []string
+	userDataDir string
+	executables []string // absolute paths, or bare names resolved on PATH
 }
 
-func defaultActivePortCandidates() []activePortCandidate {
+func knownInstalls() []browserInstall {
 	switch runtime.GOOS {
 	case "windows":
 		local := os.Getenv("LOCALAPPDATA")
@@ -51,13 +52,13 @@ func defaultActivePortCandidates() []activePortCandidate {
 			}
 			return out
 		}
-		return []activePortCandidate{
-			{id: "edge", label: "Microsoft Edge", path: filepath.Join(local, "Microsoft", "Edge", "User Data", "DevToolsActivePort"), executables: exes("Microsoft", "Edge", "Application", "msedge.exe")},
-			{id: "chrome", label: "Google Chrome", path: filepath.Join(local, "Google", "Chrome", "User Data", "DevToolsActivePort"), executables: exes("Google", "Chrome", "Application", "chrome.exe")},
-			{id: "edge-beta", label: "Microsoft Edge Beta", path: filepath.Join(local, "Microsoft", "Edge Beta", "User Data", "DevToolsActivePort"), executables: exes("Microsoft", "Edge Beta", "Application", "msedge.exe")},
-			{id: "edge-dev", label: "Microsoft Edge Dev", path: filepath.Join(local, "Microsoft", "Edge Dev", "User Data", "DevToolsActivePort"), executables: exes("Microsoft", "Edge Dev", "Application", "msedge.exe")},
-			{id: "chrome-canary", label: "Google Chrome Canary", path: filepath.Join(local, "Google", "Chrome SxS", "User Data", "DevToolsActivePort"), executables: exes("Google", "Chrome SxS", "Application", "chrome.exe")},
-			{id: "brave", label: "Brave", path: filepath.Join(local, "BraveSoftware", "Brave-Browser", "User Data", "DevToolsActivePort"), executables: exes("BraveSoftware", "Brave-Browser", "Application", "brave.exe")},
+		return []browserInstall{
+			{id: "edge", label: "Microsoft Edge", userDataDir: filepath.Join(local, "Microsoft", "Edge", "User Data"), executables: exes("Microsoft", "Edge", "Application", "msedge.exe")},
+			{id: "chrome", label: "Google Chrome", userDataDir: filepath.Join(local, "Google", "Chrome", "User Data"), executables: exes("Google", "Chrome", "Application", "chrome.exe")},
+			{id: "edge-beta", label: "Microsoft Edge Beta", userDataDir: filepath.Join(local, "Microsoft", "Edge Beta", "User Data"), executables: exes("Microsoft", "Edge Beta", "Application", "msedge.exe")},
+			{id: "edge-dev", label: "Microsoft Edge Dev", userDataDir: filepath.Join(local, "Microsoft", "Edge Dev", "User Data"), executables: exes("Microsoft", "Edge Dev", "Application", "msedge.exe")},
+			{id: "chrome-canary", label: "Google Chrome Canary", userDataDir: filepath.Join(local, "Google", "Chrome SxS", "User Data"), executables: exes("Google", "Chrome SxS", "Application", "chrome.exe")},
+			{id: "brave", label: "Brave", userDataDir: filepath.Join(local, "BraveSoftware", "Brave-Browser", "User Data"), executables: exes("BraveSoftware", "Brave-Browser", "Application", "brave.exe")},
 		}
 	case "darwin":
 		home, _ := os.UserHomeDir()
@@ -65,11 +66,11 @@ func defaultActivePortCandidates() []activePortCandidate {
 			return nil
 		}
 		base := filepath.Join(home, "Library", "Application Support")
-		return []activePortCandidate{
-			{id: "chrome", label: "Google Chrome", path: filepath.Join(base, "Google", "Chrome", "DevToolsActivePort"), executables: []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}},
-			{id: "edge", label: "Microsoft Edge", path: filepath.Join(base, "Microsoft Edge", "DevToolsActivePort"), executables: []string{"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"}},
-			{id: "chrome-canary", label: "Google Chrome Canary", path: filepath.Join(base, "Google", "Chrome Canary", "DevToolsActivePort"), executables: []string{"/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary"}},
-			{id: "brave", label: "Brave", path: filepath.Join(base, "BraveSoftware", "Brave-Browser", "DevToolsActivePort"), executables: []string{"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"}},
+		return []browserInstall{
+			{id: "chrome", label: "Google Chrome", userDataDir: filepath.Join(base, "Google", "Chrome"), executables: []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}},
+			{id: "edge", label: "Microsoft Edge", userDataDir: filepath.Join(base, "Microsoft Edge"), executables: []string{"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"}},
+			{id: "chrome-canary", label: "Google Chrome Canary", userDataDir: filepath.Join(base, "Google", "Chrome Canary"), executables: []string{"/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary"}},
+			{id: "brave", label: "Brave", userDataDir: filepath.Join(base, "BraveSoftware", "Brave-Browser"), executables: []string{"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"}},
 		}
 	default:
 		home, _ := os.UserHomeDir()
@@ -77,11 +78,11 @@ func defaultActivePortCandidates() []activePortCandidate {
 			return nil
 		}
 		base := filepath.Join(home, ".config")
-		return []activePortCandidate{
-			{id: "chrome", label: "Google Chrome", path: filepath.Join(base, "google-chrome", "DevToolsActivePort"), executables: []string{"google-chrome", "google-chrome-stable"}},
-			{id: "chromium", label: "Chromium", path: filepath.Join(base, "chromium", "DevToolsActivePort"), executables: []string{"chromium", "chromium-browser"}},
-			{id: "edge", label: "Microsoft Edge", path: filepath.Join(base, "microsoft-edge", "DevToolsActivePort"), executables: []string{"microsoft-edge", "microsoft-edge-stable"}},
-			{id: "brave", label: "Brave", path: filepath.Join(base, "BraveSoftware", "Brave-Browser", "DevToolsActivePort"), executables: []string{"brave-browser"}},
+		return []browserInstall{
+			{id: "chrome", label: "Google Chrome", userDataDir: filepath.Join(base, "google-chrome"), executables: []string{"google-chrome", "google-chrome-stable"}},
+			{id: "chromium", label: "Chromium", userDataDir: filepath.Join(base, "chromium"), executables: []string{"chromium", "chromium-browser"}},
+			{id: "edge", label: "Microsoft Edge", userDataDir: filepath.Join(base, "microsoft-edge"), executables: []string{"microsoft-edge", "microsoft-edge-stable"}},
+			{id: "brave", label: "Brave", userDataDir: filepath.Join(base, "BraveSoftware", "Brave-Browser"), executables: []string{"brave-browser"}},
 		}
 	}
 }
@@ -108,8 +109,10 @@ func readDevToolsActivePort(path string) (string, string, error) {
 	return wsURL, portStr + ":" + wsPath, nil
 }
 
-// DiscoverBrowsers locates local Chromium instances exposing browser-level CDP
-// via DevToolsActivePort files and any explicitly configured endpoints.
+// DiscoverBrowsers locates the remote debugging ports: configured endpoints and the
+// DevToolsActivePort of every known install. Owner profiles never need them for
+// ordinary work (that goes through the extension); the port serves what only the
+// browser root can do, and the sandbox.
 func DiscoverBrowsers(explicit []string, disableAuto bool) []DiscoveredBrowser {
 	var out []DiscoveredBrowser
 	seen := map[string]bool{}
@@ -145,20 +148,20 @@ func DiscoverBrowsers(explicit []string, disableAuto bool) []DiscoveredBrowser {
 		return out
 	}
 
-	for _, cand := range defaultActivePortCandidates() {
-		wsURL, fp, err := readDevToolsActivePort(cand.path)
+	for _, install := range knownInstalls() {
+		path := filepath.Join(install.userDataDir, "DevToolsActivePort")
+		wsURL, fp, err := readDevToolsActivePort(path)
 		if err != nil || seen[fp] {
 			continue
 		}
 		seen[fp] = true
 		out = append(out, DiscoveredBrowser{
-			ID:          cand.id,
-			Label:       cand.label,
+			ID:          install.id,
+			Label:       install.label,
 			WSURL:       wsURL,
 			Fingerprint: fp,
-			Source:      cand.path,
-			UserDataDir: filepath.Dir(cand.path),
-			Executables: cand.executables,
+			Source:      path,
+			UserDataDir: install.userDataDir,
 		})
 	}
 	return out

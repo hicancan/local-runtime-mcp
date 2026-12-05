@@ -23,20 +23,21 @@ func writeLocalState(t *testing.T, body string) string {
 
 func profileBridge(t *testing.T, defaultProfile string) *Bridge {
 	t.Helper()
-	chrome := writeLocalState(t, `{"profile":{"info_cache":{"Default":{"name":"Work"},"Profile 6":{"name":"Home"}},"last_active_profiles":["Profile 6"]}}`)
+	chrome := writeLocalState(t, `{"profile":{"info_cache":{"Default":{"name":"Work"},"Profile 6":{"name":"Home"}}}}`)
 	edge := writeLocalState(t, `{"profile":{"info_cache":{"Default":{"name":"Personal"}}}}`)
 	return &Bridge{
 		defaultProfile: defaultProfile,
-		lastDiscover:   time.Now().Add(time.Hour), // keep the hand-made installs below
+		lastDiscover:   time.Now().Add(time.Hour), // no port discovery
+		installs:       []browserInstall{{id: "chrome", userDataDir: chrome}, {id: "edge", userDataDir: edge}},
 		cdpConns: map[string]*cdpEntry{
-			"chrome": {discovered: DiscoveredBrowser{ID: "chrome", Label: "Google Chrome", UserDataDir: chrome}},
-			"edge":   {discovered: DiscoveredBrowser{ID: "edge", Label: "Microsoft Edge", UserDataDir: edge}},
+			"chrome/Profile 6": {extension: true, install: "chrome", client: &cdpClient{id: "chrome/Profile 6", ext: true, install: "chrome"}},
+			"edge/Default":     {extension: true, install: "edge", client: &cdpClient{id: "edge/Default", ext: true, install: "edge"}},
 		},
 		tabOwners: map[string]*tabOwnership{},
 	}
 }
 
-func TestProfilesComeFromLocalStateAndIncludeTheSandbox(t *testing.T) {
+func TestProfilesComeFromLocalStateAndTheirExtensions(t *testing.T) {
 	b := profileBridge(t, "edge/Default")
 	got := map[string]Profile{}
 	for _, p := range b.Profiles(context.Background()) {
@@ -45,13 +46,13 @@ func TestProfilesComeFromLocalStateAndIncludeTheSandbox(t *testing.T) {
 	if len(got) != 4 {
 		t.Fatalf("want chrome x2, edge, sandbox; got %#v", got)
 	}
-	if p := got["chrome/Profile 6"]; p.Name != "Home" || !p.Open || p.Renders != "when_visible" {
+	if p := got["chrome/Profile 6"]; p.Name != "Home" || !p.Connected || p.Renders != "when_visible" {
 		t.Fatalf("chrome/Profile 6 = %#v", p)
 	}
-	if got["chrome/Default"].Open {
-		t.Fatal("a profile missing from last_active_profiles is not open")
+	if got["chrome/Default"].Connected {
+		t.Fatal("a profile without a connected extension is not connected")
 	}
-	if !got["edge/Default"].Default || got["sandbox"].Renders != "always" {
+	if !got["edge/Default"].Default || !got["sandbox"].Connected || got["sandbox"].Renders != "always" {
 		t.Fatalf("default/sandbox flags wrong: %#v", got)
 	}
 }
@@ -61,7 +62,7 @@ func TestResolveProfileNeverGuessesBetweenIdentities(t *testing.T) {
 	b := profileBridge(t, "")
 	_, err := b.ResolveProfile(ctx, "")
 	if err == nil || !strings.Contains(err.Error(), "chrome/Profile 6 (Home)") || !strings.Contains(err.Error(), "edge/Default") {
-		t.Fatalf("an unset default among several profiles must list them, got %v", err)
+		t.Fatalf("an unset default among several connected profiles must list them, got %v", err)
 	}
 	if p, err := b.ResolveProfile(ctx, "home"); err != nil || p.ID != "chrome/Profile 6" {
 		t.Fatalf("name lookup: %#v %v", p, err)
@@ -71,6 +72,13 @@ func TestResolveProfileNeverGuessesBetweenIdentities(t *testing.T) {
 	}
 	if _, err := b.ResolveProfile(ctx, "chrome/Profile 9"); err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("unknown profile, got %v", err)
+	}
+	b.cdpConns["edge/Default"].client.closed = true
+	if p, err := b.ResolveProfile(ctx, ""); err != nil || p.ID != "chrome/Profile 6" {
+		t.Fatalf("the lone connected profile is the default: %#v %v", p, err)
+	}
+	if _, err := b.profileClient(ctx, Profile{ID: "chrome/Default", BrowserID: "chrome"}); err == nil || !strings.Contains(err.Error(), "not connected") {
+		t.Fatalf("an unconnected profile must say how to connect it, got %v", err)
 	}
 	b.defaultProfile = "edge/Default"
 	if p, err := b.ResolveProfile(ctx, ""); err != nil || p.ID != "edge/Default" {
@@ -134,61 +142,5 @@ func TestScopeGuardsTabsAndBrowserRoot(t *testing.T) {
 	}
 	if _, err := bridge.Snapshot(granted, tab.ID, 10, 100); err != nil {
 		t.Fatalf("granted tab access: %v", err)
-	}
-}
-
-func TestDefaultContextIsKnownBeforeAnyOpenAndOutlivesTheDaemon(t *testing.T) {
-	srv, wsURL := startMockCDPServer(t)
-	defer srv.Close()
-	ctx := context.Background()
-	state := t.TempDir()
-	start := func() *Bridge {
-		bridge, err := Start(ctx, config.Browser{CDPEndpoints: []string{wsURL}, DisableAutoCDP: true, StateDir: state})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return bridge
-	}
-	bridge := start()
-	granted := WithScope(ctx, []string{"cdp-1/Default"})
-	tabs, err := bridge.Tabs(granted, "cdp-1")
-	if err != nil || len(tabs) == 0 {
-		t.Fatalf("a granted caller must see the default profile's existing tabs on first contact, got %d %v", len(tabs), err)
-	}
-	for _, tab := range tabs {
-		if tab.Profile != "cdp-1/Default" {
-			t.Fatalf("existing tab must name its profile: %#v", tab)
-		}
-	}
-	bridge.Close(ctx)
-
-	// A new daemon on the same browser run starts with what the last one learned.
-	again := start()
-	defer again.Close(ctx)
-	again.refreshDiscovered(true)
-	again.mu.Lock()
-	got := again.cdpConns["cdp-1"].contexts["Default"]
-	again.mu.Unlock()
-	if got != "CTX-DEFAULT" {
-		t.Fatalf("learned contexts must survive a restart of lrmcp, got %q", got)
-	}
-}
-
-func TestProfileDirOfAcceptsOnlyDirectChildrenOfTheUserDataDir(t *testing.T) {
-	cases := []struct {
-		path, udd, dir string
-		ok             bool
-	}{
-		{`C:\Users\me\AppData\Local\Google\Chrome\User Data\Profile 6`, `C:\Users\me\AppData\Local\Google\Chrome\User Data`, "Profile 6", true},
-		{`c:\users\ME\appdata\local\google\chrome\user data\Default\`, `C:\Users\me\AppData\Local\Google\Chrome\User Data`, "Default", true},
-		{"/home/me/.config/google-chrome/Profile 1", "/home/me/.config/google-chrome", "Profile 1", true},
-		{`D:\Other\Default`, `C:\Users\me\AppData\Local\Google\Chrome\User Data`, "", false},
-		{`C:\x\Default`, "", "Default", true},
-	}
-	for _, c := range cases {
-		dir, ok := profileDirOf(c.path, c.udd)
-		if dir != c.dir || ok != c.ok {
-			t.Errorf("profileDirOf(%q, %q) = %q %v, want %q %v", c.path, c.udd, dir, ok, c.dir, c.ok)
-		}
 	}
 }

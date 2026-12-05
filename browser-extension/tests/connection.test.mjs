@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { commandStream } from '../../internal/browser/extension/connection.js';
+import { BridgeRejected, commandStream } from '../../internal/browser/extension/connection.js';
 
 const peer = { instance_id: 'profile', boot_id: 'worker-boot' };
 function fixture(t) {
@@ -78,4 +78,12 @@ test('offline worker retries once, rests until an alarm, and never starts duplic
   f.tick(60000);await settle();assert.equal(reads,2);
   alarm({name:'bridge-reconnect'});alarm({name:'bridge-reconnect'});await settle();assert.equal(reads,3);
   f.tick(1000);await settle();assert.equal(reads,4);assert.equal(f.timers.size,0);
+});
+
+test('a version rejection names the version lrmcp has written for this extension', async t => {
+  const f=fixture(t), abort=new AbortController();
+  const pending=commandStream('localhost:9315','credential',peer,abort.signal,()=>{},()=>{});
+  const socket=f.Socket.instances[0]; socket.onopen();
+  socket.message({type:'error',error:'browser extension version does not match lrmcp',version:'99.0.0'});
+  await assert.rejects(pending, e => e instanceof BridgeRejected && e.version === '99.0.0');
 });

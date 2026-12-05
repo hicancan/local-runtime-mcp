@@ -29,8 +29,8 @@ Most MCP setups scatter 30+ flat single-step tools across separate per-IDE Node/
 | --- | --- | --- |
 | **Tool surface** | 25–40 flat tools; large schemas & serial round-trips | **3 orthogonal primitives** (`run`, `wait`, `session`) + Git-versioned reusable `workflows/` |
 | **Concurrency & state** | 1 step per turn; intermediate data bloats LLM context | **Persistent per-session JS VM** (`Promise.allSettled`, AST top-level persistence, REPL auto-return) — filter in memory, return only answers |
-| **Browser & DevTools** | Per-client `npx`/Node subprocess; re-prompts on reconnect; extension `chrome.debugger` banner conflicts | **One shared browser-root CDP WebSocket** (`DevToolsActivePort`): approve once, share across every local & cloud client. Full DevTools + **browser-process `Tracing.start`** + Web Performance API + zoom-aware element capture + **-77.8% AX incremental diff** |
-| **Companion extension** | Heavy debugger scheduler | Web Bridge, current-site access, and native `tabGroups` through a slim extension |
+| **Browser & DevTools** | Per-client `npx`/Node subprocess; re-prompts on reconnect | **The extension is each profile's CDP endpoint**: consented once at install, never an "Allow" prompt, background tabs, only that profile's tabs, shared by every local & cloud client. Full DevTools + per-tab `Tracing` + Web Performance API + zoom-aware element capture + **-77.8% AX incremental diff**; the remote debugging port only for heap snapshots, browser-wide traces and the headless sandbox |
+| **Companion extension** | Heavy debugger scheduler | One extension per profile: CDP endpoint, Web Bridge, current-site access, native `tabGroups` |
 | **OS + Desktop + Cloud** | Browser-only, local stdio only | Native `proc` (pipe/PTY), SHA-256 atomic text & binary `fs`, `img`, Rust Windows WGC + UIA `desktop`, plus **OpenAI and Cloudflare tunnels** with independent start and stop controls and caller bindings |
 | **Governance & task bus** | No cross-client audit; polling loops; orphan tabs | Embedded **SQLite WAL + FTS5 audit & cross-agent task channel** (`session` delegation + zero-poll `wait`), local `/ui` Activity Studio, `session(done)` auto-closes temp tabs, **zero external telemetry** |
 
@@ -38,7 +38,7 @@ Most MCP setups scatter 30+ flat single-step tools across separate per-IDE Node/
 
 ## Architecture
 
-One detached user-session daemon owns the OS runtime (`127.0.0.1:9317`), native browser-level CDP connections (`Edge`/`Chrome` `DevToolsActivePort`), the loopback extension bridge (`127.0.0.1:9315`), and remote transports. The Cloudflare HTTP origin defaults to `127.0.0.1:9316`. Closing an IDE leaves the daemon and browser sessions running.
+One detached user-session daemon owns the OS runtime (`127.0.0.1:9317`), the loopback extension bridge (`127.0.0.1:9315`, where the extension in every profile connects and serves that profile over CDP), remote debugging ports for what only a browser root can do, and remote transports. The Cloudflare HTTP origin defaults to `127.0.0.1:9316`. Closing an IDE leaves the daemon and browser sessions running.
 
 ```mermaid
 flowchart TB
@@ -59,20 +59,20 @@ flowchart TB
             VM --> CDP
             VM -. local audit .-> GOV
         end
-        Ext["Browser Extension<br/>Web Bridge (:9315) · Site Access · Tab Groups"]
+        Ext["Browser Extension (one per profile)<br/>CDP endpoint · Web Bridge (:9315) · Site Access · Tab Groups"]
         Daemon <-->|":9315 loopback WS+HTTP"| Ext
     end
 
     subgraph World["3. Symmetric Capability Worlds (Explore → Compile → Reuse)"]
         OS["OS & Desktop<br/>proc · fs · desktop (Rust UIA) · img"]
-        Browser["Chromium Profiles<br/>Direct browser-level CDP"]
+        Browser["Chromium Profiles<br/>CDP through each profile's extension"]
     end
 
     Local --> MCP
     Cloud --> MCP
     Scoped --> MCP
     VM -->|"Native Go + Rust UIA"| OS
-    CDP ==>|"Direct browser-root CDP WS (approve once)"| Browser
+    CDP ==>|"CDP over the extension (no prompt)"| Browser
     Browser -. "Web Bridge (page → local / cross-site)" .-> Ext
 ```
 
@@ -129,13 +129,15 @@ All SDK options use strict `snake_case` with `DisallowUnknownFields` — mismatc
   - `fs.write(path, contentOrBytesOrShot, { mode?: "create"|"replace"|"overwrite", expected_sha256?, create_parents? }?)` (accepts `string`, `Uint8Array`, `ArrayBuffer`, `{ base64 }`, or `tab.screenshot()` result directly)
   - `fs.patch(path, [{ before?, old, new, after? }], expected_sha256)`
   - `fs.search(path, query, { regex?, case_sensitive?, include_hidden?, max_results? }?)`
-- **`browser` & `TabHandle`** — Native browser-level CDP (auto-discovers Edge/Chrome `DevToolsActivePort`):
-  - `browser.status()` · `browser.profiles()` · `browser.use(profile)` · `browser.connect(browser_id?)` · `browser.tabs(browser_id? | { browser_id?, include_workers? }?)`
-  - `browser.open(url, { profile?, active?, session_name? }?)` opens in exactly one **profile** (`edge/Default`, `chrome/Profile 6`, or a profile name): the option, else `browser.use`, else `browser.default_profile` in config, else the only profile. Several profiles and no default is an error listing them, never a guess. Returns a tab with `.profile` and `.visible`.
+- **`browser` & `TabHandle`** — CDP through the lrmcp extension in each profile (`chrome.debugger`):
+  - `browser.status()` · `browser.profiles()` · `browser.use(profile)` · `browser.connect(browser_id?)` · `browser.tabs(profile? | { profile?, include_workers? }?)`
+  - A **profile** (`edge/Default`, `chrome/Profile 6`) is an identity, and its extension is its connection: a profile is usable exactly when its extension is connected, and lists only its own tabs. Which profile an extension is gets proven, not guessed: lrmcp hands it a nonce, the extension writes it to its own storage, and the one profile directory whose storage log holds it is the profile.
+  - `browser.open(url, { profile?, active?, session_name? }?)` opens in exactly one profile: the option, else `browser.use`, else `browser.default_profile` in config, else the only connected profile. Several and no default is an error listing them, never a guess. Tabs open in the background unless `active: true`. Returns a tab with `.profile` and `.visible`.
+  - While lrmcp works in a tab the browser shows "started debugging this browser"; idle tabs are detached after 15s (keeping what they captured), so the bar goes away by itself.
   - `profile: "sandbox"` is an lrmcp-owned headless browser with its own empty profile: pages always render (WebGL, animation, games), and it never sees your logins. Remote callers get only the sandbox until you grant a profile in Studio.
-  - A tab's profile comes from its browser context, matched only on exact evidence: on connect a hidden target (never in the tab strip) reads `chrome://version` to name the default profile, and every other profile is named the first time a tab opens in it. The mapping is kept per browser process in `browser-contexts.json` beside the config, so restarting lrmcp keeps it. Tabs in a profile not yet named stay hidden from remote callers.
+  - The remote debugging port (`DevToolsActivePort`, browser ids `edge`/`chrome`) is used only for what `chrome.debugger` cannot do: `tab.heapSnapshot()`, browser-wide traces and raw browser-root CDP. That may ask you to Allow once per browser run.
   - `browser.tab(id)` · `browser.cdp(method, params?, browser_id?)` · `browser.cleanup()`
-  - `browser.traceStart({ browser_id?, tab_id?, reload?, ignore_cache?, categories? }?)` · `browser.traceStop(file_path?, browser_id?)` (streams lossless raw trace via `IO.read` + reads exact kernel Web Performance API metrics: `ttfb_ms`, `fcp_ms`, `lcp_ms`, `dcl_ms`, `load_ms`, `cls`)
+  - `browser.traceStart({ browser_id?, tab_id?, reload?, ignore_cache?, categories? }?)` · `browser.traceStop(file_path?, browser_id?)` (a tab in your profile is traced through its extension; without a tab, pass a browser id for a browser-wide trace over the port. Streams the lossless raw trace via `IO.read` + reads exact kernel Web Performance API metrics: `ttfb_ms`, `fcp_ms`, `lcp_ms`, `dcl_ms`, `load_ms`, `cls`)
   - `tab.goto(url)` · `reload()` · `back()` · `forward()` · `close()` · `markHandoff()`
   - `tab.snapshot({ diff?: true, max_elements?, max_text? }?)` · `tab.screenshot({ full_page?, locator?, padding?, scale?, clip_x?, clip_y?, clip_width?, clip_height? }?)` · `tab.eval(jsOrFn, ...args)` · `tab.cdp(method, params?)`
   - Semantic locators with auto-wait: `tab.getByRole(role, nameOrOpts?)` · `getByText` · `getByLabel` · `getByPlaceholder` · `locator(css)` → `.click()` / `.doubleClick()` / `.hover()` / `.fill(t)` / `.type(t)` / `.press(k)` / `.select(o)` / `.check(b)` / `.uploadFiles(paths)` / `.screenshot({ padding?, scale? }?)` / `.waitFor({ timeout_ms? })` / `.nth(i)`
@@ -159,15 +161,15 @@ Download the release archive from [Releases](https://github.com/hicancan/local-r
 # 1. Initialize local plane (127.0.0.1:9317) so all clients share one detached daemon
 ./lrmcp.exe setup local
 
-# 2. Initialize slim browser extension (127.0.0.1:9315) for Web Bridge, L panel & Tab Groups
+# 2. Write the browser extension (127.0.0.1:9315): each profile's CDP endpoint, Web Bridge, L panel & Tab Groups
 ./lrmcp.exe setup browser
 ```
 
-### 2. Enable Native Browser Debugging (Once per Browser)
+### 2. Load the Extension in Each Profile You Want lrmcp to Use
 
-- Open `edge://inspect` (Edge) or `chrome://inspect/#remote-debugging` (Chrome) and toggle **Remote debugging** on.
-- Load the extracted `browser-extension` directory unpacked in `edge://extensions` / `chrome://extensions` (no `"debugger"` permission required).
-- On the first CDP connection, click **Allow** once in your browser's native confirmation dialog. Every local and cloud client attached to `lrmcp` reuses that single authenticated WebSocket until the browser or daemon restarts.
+- In that profile, open `edge://extensions` / `chrome://extensions`, turn on Developer mode, and **Load unpacked** the `browser-extension` directory. Its `"debugger"` permission is your one-time consent: from then on the profile is reachable with no prompt.
+- Later upgrades need nothing: `lrmcp setup browser` rewrites the files, and an outdated extension reloads itself into them.
+- Optional: turn on **Remote debugging** at `edge://inspect` / `chrome://inspect/#remote-debugging` only if you want heap snapshots, browser-wide traces or raw browser-root CDP; those ask you to Allow once per browser run.
 
 ### 3. Connect Any Local MCP Client
 
@@ -261,8 +263,8 @@ Every call is recorded into an embedded pure-Go **SQLite WAL + FTS5** database (
 
 | Platform | Process, Filesystem, Image | Browser CDP + DevTools | Desktop UIA |
 | --- | --- | --- | --- |
-| **Windows amd64** | Full | Chromium 120+ (`DevToolsActivePort`) + Slim Extension | Embedded Rust WGC + UIA |
-| **Linux amd64 / arm64** | Full | Chromium 120+ (`DevToolsActivePort`) + Slim Extension | Reports platform unavailability |
+| **Windows amd64** | Full | Chromium 125+ through the extension (`DevToolsActivePort` optional) | Embedded Rust WGC + UIA |
+| **Linux amd64 / arm64** | Full | Chromium 125+ through the extension (`DevToolsActivePort` optional) | Reports platform unavailability |
 
 <details>
 <summary><strong>Build & Test From Source (Go 1.27 · Node.js 24 · Rust 1.96)</strong></summary>

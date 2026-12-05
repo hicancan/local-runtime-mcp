@@ -753,30 +753,30 @@ func (v *sessionVM) buildBrowserSDK() goja.Value {
 		})
 	})
 	_ = obj.Set("tabs", func(call goja.FunctionCall) goja.Value {
-		const sig = `browser.tabs(browser_id? | { browser_id?, include_workers? }?, { include_workers? }?)`
+		const sig = `browser.tabs(profile? | { profile?, include_workers? }?, { include_workers? }?)`
 		if b == nil {
 			return v.rejected(errors.New("browser engine unavailable"))
 		}
 		if err := rejectExtraArgs(call, 2, sig); err != nil {
 			return v.rejected(err)
 		}
-		browserID := ""
+		ref := ""
 		includeWorkers := false
 		if len(call.Arguments) > 0 && !goja.IsUndefined(call.Arguments[0]) && !goja.IsNull(call.Arguments[0]) {
 			if s, ok := call.Arguments[0].Export().(string); ok {
-				browserID = s
+				ref = s
 			} else {
 				if err := rejectExtraArgs(call, 1, sig); err != nil {
 					return v.rejected(err)
 				}
 				var opts struct {
-					BrowserID      string `json:"browser_id"`
+					Profile        string `json:"profile"`
 					IncludeWorkers bool   `json:"include_workers"`
 				}
 				if err := decodeStrictObj(call.Arguments[0], &opts, sig); err != nil {
 					return v.rejected(err)
 				}
-				browserID = opts.BrowserID
+				ref = opts.Profile
 				includeWorkers = opts.IncludeWorkers
 			}
 		}
@@ -789,9 +789,9 @@ func (v *sessionVM) buildBrowserSDK() goja.Value {
 			}
 			includeWorkers = opts.IncludeWorkers
 		}
-		browserID = v.boundBrowser(browserID)
-		return v.spawnAsync("browser.tabs", browserID, func(ctx context.Context) (any, error) {
-			tabs, err := b.TabsWithOptions(ctx, browserID, includeWorkers)
+		ref = v.boundBrowser(ref)
+		return v.spawnAsync("browser.tabs", ref, func(ctx context.Context) (any, error) {
+			tabs, err := b.TabsWithOptions(ctx, ref, includeWorkers)
 			if err != nil {
 				return nil, err
 			}
@@ -990,13 +990,14 @@ func (v *sessionVM) buildBrowserSDK() goja.Value {
 	return obj
 }
 
-// boundBrowser fills an omitted browser_id with the browser of the profile chosen
-// by browser.use; with neither, the bridge resolves the default profile.
-func (v *sessionVM) boundBrowser(browserID string) string {
-	if bound := v.browserProfile.Load(); browserID == "" && bound != nil {
-		return bound.BrowserID
+// boundBrowser fills an omitted profile or browser_id with the profile chosen by
+// browser.use, whose connection is its extension; without one the bridge decides
+// (every reachable profile for tabs, the default profile otherwise).
+func (v *sessionVM) boundBrowser(ref string) string {
+	if bound := v.browserProfile.Load(); ref == "" && bound != nil {
+		return bound.ID
 	}
-	return browserID
+	return ref
 }
 
 func (v *sessionVM) makeTabHandle(tab browser.Tab) goja.Value {
