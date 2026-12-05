@@ -9,7 +9,7 @@ Quick reference:
 - runtime: runtime.info() -> { version, host, os, arch, access: { read_only, browser_profiles } }
 - proc:    proc.run(program, args?, opts?) | proc.run({ cmd, shell?, cwd?, env?, stdin?, timeout_seconds?, max_output_tokens?, yield_time_ms?, io_mode? }) | proc.continue(opts) | proc.kill(session_id)
 - fs:      fs.list(path, opts?) | fs.stat(path, opts?) | fs.read(path, { start_line?, end_line?, line_count?, max_bytes?, with_sha256? }) | fs.write(path, content, opts?) | fs.patch(path, hunks, expected_sha256) | fs.search(path, query, opts?)
-- browser: browser.status() | browser.profiles() | browser.use(profile) | browser.connect(browser_id?) | browser.tabs(browser_idOrOpts?) | browser.open(url, opts?) | browser.tab(id) | browser.cdp(method, params?, browser_id?) | browser.traceStart(opts?) | browser.traceStop(file_path?, browser_id?) | browser.cleanup()
+- browser: browser.status() | browser.profiles() | browser.use(profile) | browser.connect(browser_id?) | browser.tabs(profileOrOpts?) | browser.open(url, opts?) | browser.tab(id) | browser.cdp(method, params?, browser_id?) | browser.traceStart(opts?) | browser.traceStop(file_path?, browser_id?) | browser.cleanup()
 - tab:     tab.goto(url) | reload() | back() | forward() | close() | markHandoff() | snapshot(opts?) | screenshot(opts?) | eval(jsOrFn, ...args) | cdp(method, params?) | getByRole/getByText/getByLabel/getByPlaceholder/locator | click/fill/press/scroll/handleDialog | network(filter?) | networkBody(req_id) | console(filter?) | emulate(opts) | css(selectorOrLoc) | heapSnapshot(file_path?) | logpoint(url, line, expr, col?) | screencastStart(opts?) | screencastStop()
 - desktop: desktop.targets(opts?) | desktop.state(opts?) | desktop.wait(opts) | desktop.action(act) | desktop.control(kindOrOpts, opts?)
 - img:     img.read(path, opts?) | emitImage(imgOrShotOrPath, label?)
@@ -63,30 +63,39 @@ Example:
 Example:
   const cfg = await fs.read("D:\\Dev\\local-runtime-mcp\\config.example.yaml", { start_line: 1, end_line: 25 });`,
 
-	"browser": `browser SDK (native browser-level CDP; all methods except browser.tab return Promises):
+	"browser": `browser SDK (CDP; all methods except browser.tab return Promises):
+Each of your profiles is reached through the lrmcp extension installed in it: no "Allow" prompt, background tabs, and
+only that profile's tabs. While lrmcp works in a tab the browser shows "started debugging this browser"; it goes away
+about 15s after the tab falls idle. The remote debugging port is used only for heap snapshots, browser-wide traces and
+raw browser-root CDP (browser_id "edge"/"chrome"; the browser may ask you to Allow once per run), and for the sandbox.
 - browser.status()
   Returns: { configured, connected, address, extension_connected, instances: [{ browser_id, label, browser, state, cdp_url, connected, extension_version, last_seen }] }
 - browser.profiles()
-  Returns: [{ id, browser_id, dir, name, open, default, renders }] — every profile of every running browser plus "sandbox".
+  Returns: [{ id, browser_id, dir, name, connected, default, renders }] — every profile of every installed browser plus "sandbox".
   A profile ("edge/Default", "chrome/Profile 6") is an identity: its own cookies, logins and extensions.
+  connected: its extension is connected now, so it can be used; otherwise open that profile with the extension enabled.
   renders: "when_visible" for your profiles (background or covered tabs draw no frames), "always" for the sandbox.
-- browser.use(profile) -> Profile; later opens and browser_id-less calls in this session use it.
+- browser.use(profile) -> Profile; later opens and profile-less calls in this session use it.
   profile accepts an id, a profile name or a profile directory; ambiguity is an error, never a guess.
 - browser.connect(browser_id?)
-  Connects to Edge/Chrome DevToolsActivePort (browser_id e.g. "edge" or "chrome"; omitted = the default profile's browser).
-- browser.tabs(browser_id? | { browser_id?, include_workers? }?)
+  Connects one connection: a profile id (its extension), "sandbox", or a browser id ("edge", "chrome": its remote debugging port).
+- browser.tabs(profile? | { profile?, include_workers? }?)
+  profile: a profile (id, name or dir), a browser id for all its connected profiles, or omitted for every profile you can reach.
   Returns: TabHandle[] (each has .id, .target_id, .browser_id, .profile, .type, .title, .url, .active, .handed_off + tab methods)
 - browser.open(url, { profile?, active?, control_id?, session_name?, group? }?)
-  Opens in exactly one profile: opts.profile, else browser.use(), else config browser.default_profile, else the only profile.
+  Opens in exactly one profile: opts.profile, else browser.use(), else config browser.default_profile, else the only connected profile.
+  The tab opens in the background (no focus change) unless active: true.
   "sandbox" is an lrmcp-owned headless browser with its own empty profile: always renders (WebGL, animation, games), never your logins.
-  A non-default profile receives the tab through its browser, which brings that profile's window forward.
   Returns: TabHandle with .profile and .visible (false means the page draws no frames now; use "sandbox" to watch it render).
   Temporary tabs are reclaimed on session(done) unless tab.markHandoff() is called.
   Remote callers get only "sandbox" unless the owner grants a profile in Studio.
 - browser.tab(tab_id) -> synchronous TabHandle wrapper for a known tab ID
-- browser.cdp(method, params?, browser_id?) -> raw browser-root CDP command
-- browser.traceStart({ browser_id?, tab_id?, reload?, ignore_cache?, categories? }?) -> browser-process-level Tracing.start
+- browser.cdp(method, params?, browser_id?) -> raw CDP without a tab. On a profile only Browser.getVersion and Target.*
+  (getTargets, createTarget, closeTarget, activateTarget, attach/detach) exist; any other root method needs a browser id.
+- browser.traceStart({ browser_id?, tab_id?, reload?, ignore_cache?, categories? }?) -> Tracing.start
+  With tab_id in your profile: traces that tab through its extension. Browser-wide: pass browser_id ("edge") and no tab.
 - browser.traceStop(file_path? | { file_path?, browser_id? }?, browser_id?) -> { file_path, bytes, duration_ms, event_count, long_task_count, max_task_ms, ttfb_ms, fcp_ms, lcp_ms, dcl_ms, load_ms, cls, data_loss_occurred, metrics_source, top_categories }
+  Stops the running trace (browser_id picks one when several run).
 - browser.cleanup() -> closes all non-handed-off tabs opened in this session`,
 
 	"tab": `TabHandle methods (returned by browser.tabs() / browser.open() / browser.tab(id)):
@@ -113,7 +122,7 @@ DevTools:
 - tab.console({ levels?, limit? }?)
 - tab.emulate({ width?, height?, device_scale_factor?, mobile?, touch?, landscape?, clear_viewport?, cpu_throttling_rate?, network_preset?, color_scheme?, reduced_motion?, forced_colors?, user_agent?, geolocation?, extra_headers? })
 - tab.css(cssSelector | locatorObj) -> { selector, inline, matched, computed }
-- tab.heapSnapshot(file_path?) | tab.logpoint(url, line1Based, expr, col0Based?) | tab.screencastStart({ max_width?, max_height?, quality? }?) | tab.screencastStop()`,
+- tab.heapSnapshot(file_path?) (owner only: uses the browser's remote debugging port) | tab.logpoint(url, line1Based, expr, col0Based?) | tab.screencastStart({ max_width?, max_height?, quality? }?) | tab.screencastStop()`,
 
 	"locator": `LocatorHandle methods (returned by tab.locator / getByRole / getByText / getByLabel / getByPlaceholder):
 - loc.click() | loc.doubleClick() | loc.hover()

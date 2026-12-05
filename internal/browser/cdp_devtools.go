@@ -87,11 +87,11 @@ type GeoLocation struct {
 
 // NetworkFilter narrows passively captured network requests.
 type NetworkFilter struct {
-	ResourceTypes     []string `json:"resource_types,omitempty"`
-	URLContains       string   `json:"url_contains,omitempty"`
-	IncludePreserved  bool     `json:"include_preserved,omitempty"`
-	FailedOnly        bool     `json:"failed_only,omitempty"`
-	Limit             int      `json:"limit,omitempty"`
+	ResourceTypes    []string `json:"resource_types,omitempty"`
+	URLContains      string   `json:"url_contains,omitempty"`
+	IncludePreserved bool     `json:"include_preserved,omitempty"`
+	FailedOnly       bool     `json:"failed_only,omitempty"`
+	Limit            int      `json:"limit,omitempty"`
 }
 
 // ConsoleFilter narrows passively captured console messages & exceptions.
@@ -129,6 +129,19 @@ type HeapSnapshotResult struct {
 }
 
 func (c *cdpClient) traceStart(ctx context.Context, opts TraceStartOptions, reloadTargetID string) error {
+	// The browser root traces every process; an extension endpoint has no root, so
+	// it traces the one tab it was given, on that tab's session.
+	session := ""
+	if c.ext {
+		if reloadTargetID == "" {
+			return errors.New("tracing a profile through its extension needs { tab_id }; a browser-wide trace needs the remote debugging port (pass the browser id, e.g. \"edge\")")
+		}
+		ts, err := c.ensureAttached(ctx, reloadTargetID)
+		if err != nil {
+			return err
+		}
+		session = ts.sessionID
+	}
 	c.traceMu.Lock()
 	if c.traceActive {
 		c.traceMu.Unlock()
@@ -140,6 +153,7 @@ func (c *cdpClient) traceStart(ctx context.Context, opts TraceStartOptions, relo
 	c.traceStarted = time.Now()
 	c.traceTabID = opts.TabID
 	c.traceTargetID = reloadTargetID
+	c.traceSession = session
 	c.traceCacheDisabled = false
 	c.traceMu.Unlock()
 
@@ -154,12 +168,12 @@ func (c *cdpClient) traceStart(ctx context.Context, opts TraceStartOptions, relo
 			"includedCategories": cats,
 		},
 	}
-	// Sent directly on Browser Root target (sessionID == "") for full multi-process trace.
-	if err := c.Send(ctx, "", "Tracing.start", params, nil); err != nil {
+	if err := c.Send(ctx, session, "Tracing.start", params, nil); err != nil {
 		c.traceMu.Lock()
 		c.traceActive = false
 		c.traceDone = nil
 		c.traceTargetID = ""
+		c.traceSession = ""
 		c.traceMu.Unlock()
 		return err
 	}
@@ -192,6 +206,7 @@ func (c *cdpClient) traceStop(ctx context.Context, filePath string) (TraceSummar
 	doneCh := c.traceDone
 	started := c.traceStarted
 	targetID := c.traceTargetID
+	session := c.traceSession
 	restoreCache := c.traceCacheDisabled
 	c.traceMu.Unlock()
 
@@ -202,6 +217,7 @@ func (c *cdpClient) traceStop(ctx context.Context, filePath string) (TraceSummar
 		c.traceChunks = nil
 		c.traceTabID = ""
 		c.traceTargetID = ""
+		c.traceSession = ""
 		c.traceCacheDisabled = false
 		c.traceMu.Unlock()
 		if restoreCache && targetID != "" {
@@ -213,7 +229,7 @@ func (c *cdpClient) traceStop(ctx context.Context, filePath string) (TraceSummar
 		}
 	}()
 
-	if err := c.Send(ctx, "", "Tracing.end", nil, nil); err != nil {
+	if err := c.Send(ctx, session, "Tracing.end", nil, nil); err != nil {
 		return TraceSummary{}, err
 	}
 
@@ -253,7 +269,7 @@ func (c *cdpClient) traceStop(ctx context.Context, filePath string) (TraceSummar
 				EOF           bool   `json:"eof"`
 				Base64Encoded bool   `json:"base64Encoded"`
 			}
-			if err := c.Send(ctx, "", "IO.read", map[string]any{
+			if err := c.Send(ctx, session, "IO.read", map[string]any{
 				"handle": completed.Stream,
 				"size":   1 << 20,
 			}, &chunk); err != nil {
@@ -282,7 +298,7 @@ func (c *cdpClient) traceStop(ctx context.Context, filePath string) (TraceSummar
 				break
 			}
 		}
-		_ = c.Send(ctx, "", "IO.close", map[string]any{"handle": completed.Stream}, nil)
+		_ = c.Send(ctx, session, "IO.close", map[string]any{"handle": completed.Stream}, nil)
 	} else {
 		c.traceMu.Lock()
 		chunks := append([]json.RawMessage(nil), c.traceChunks...)
@@ -667,6 +683,10 @@ func (c *cdpClient) emulateTab(ctx context.Context, targetID string, opts Emulat
 			return err
 		}
 	}
+	// Overrides live as long as the session: the tab must stay attached to keep them.
+	ts.mu.Lock()
+	ts.emulationActive = true
+	ts.mu.Unlock()
 	return nil
 }
 
@@ -904,6 +924,9 @@ func (c *cdpClient) logpointTab(ctx context.Context, targetID, scriptURL string,
 	}, &res); err != nil {
 		return "", err
 	}
+	ts.mu.Lock()
+	ts.logpoints = true
+	ts.mu.Unlock()
 	return res.BreakpointID, nil
 }
 
@@ -989,4 +1012,10 @@ func (c *cdpClient) targetMeta(ctx context.Context, targetID string) (title, pag
 		}
 	}
 	return "", ""
+}
+
+func (c *cdpClient) tracing() bool {
+	c.traceMu.Lock()
+	defer c.traceMu.Unlock()
+	return c.traceActive
 }

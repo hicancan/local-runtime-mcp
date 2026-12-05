@@ -13,15 +13,17 @@
 ##   lrmcp tunnel status                      # inspect tunnel state and active binding counts
 ##   In Studio, manage bindings in External Access and control tunnels in Connection Status.
 
-# Browser-level CDP and extension bridge (Web Bridge, current-site access, Tab Groups)
+# Extension bridge: the extension in each profile connects here and serves that profile
+# over CDP; also Web Bridge, current-site access and Tab Groups.
 browser:
   listen: 127.0.0.1:9315
   token: "replace-with-a-random-token-of-at-least-32-characters"
-  # Optional explicit CDP endpoints (ws://... or http://127.0.0.1:9222):
+  # Optional explicit CDP endpoints (ws://... or http://127.0.0.1:9222), each one identity:
   # cdp_endpoints: []
+  # Ignore the local browser installs (their profiles and DevToolsActivePort):
   # disable_auto_cdp: false
   # Profile used when a caller names none, as "<browser_id>/<profile dir>". Required once
-  # several profiles are running; browser.profiles() lists them. "sandbox" is always available.
+  # several profiles are connected; browser.profiles() lists them. "sandbox" is always available.
   # default_profile: edge/Default
 
 # Local-only control & MCP plane (loopback only, never tunneled, rejects Origin & proxy headers)

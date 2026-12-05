@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -139,6 +140,12 @@ type tabSession struct {
 	bgFocusOn        bool
 	bgCapturerTimer  *time.Timer
 	emulationActive  bool
+	logpoints        bool
+	// Through an extension an attached tab shows the browser's "being debugged"
+	// bar, so an idle tab is detached (parked) and its buffers kept for the next call.
+	parked   bool
+	lastUsed atomic.Int64 // unix nanoseconds
+	inflight atomic.Int32
 }
 
 func newTabSession(targetID, sessionID string) *tabSession {
@@ -167,10 +174,14 @@ type cdpClient struct {
 	label       string
 	wsURL       string
 	fingerprint string
+	// ext marks a profile's extension endpoint (id is the profile); install names
+	// the browser install it belongs to.
+	ext     bool
+	install string
 
-	ctx    context.Context
-	cancel context.CancelFunc
-	conn   *websocket.Conn
+	ctx     context.Context
+	cancel  context.CancelFunc
+	conn    *websocket.Conn
 	writeMu sync.Mutex
 
 	seq     atomic.Int64
@@ -194,6 +205,7 @@ type cdpClient struct {
 	traceStarted       time.Time
 	traceTabID         string
 	traceTargetID      string
+	traceSession       string // "" traces the browser root; an extension traces one tab
 	traceCacheDisabled bool
 
 	// Heap snapshot chunk sink (keyed by sessionID)
@@ -248,8 +260,12 @@ func dialCDP(parent context.Context, id, label, wsURL, fingerprint string) (*cdp
 		}()
 		return nil, parent.Err()
 	}
-	conn.MaxPayloadBytes = maxCDPPayloadBytes
+	return startCDPClient(parent, conn, id, label, wsURL, fingerprint)
+}
 
+// startCDPClient runs the CDP protocol over an open socket: a browser's port or a
+// profile's extension endpoint.
+func startCDPClient(parent context.Context, conn *websocket.Conn, id, label, wsURL, fingerprint string) (*cdpClient, error) {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
 	c := &cdpClient{
 		id:          id,
@@ -317,6 +333,16 @@ func (c *cdpClient) ProductVersion() string {
 func (c *cdpClient) sendRaw(ctx context.Context, sessionID, method string, params any) (json.RawMessage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if c.ext && sessionID != "" {
+		c.stateMu.Lock()
+		ts := c.bySession[sessionID]
+		c.stateMu.Unlock()
+		if ts != nil {
+			ts.inflight.Add(1)
+			ts.lastUsed.Store(time.Now().UnixNano())
+			defer func() { ts.lastUsed.Store(time.Now().UnixNano()); ts.inflight.Add(-1) }()
+		}
 	}
 	id := c.seq.Add(1)
 	respCh := make(chan cdpEnvelope, 1)
@@ -409,17 +435,19 @@ func (c *cdpClient) readLoop() {
 		close(c.done)
 	}()
 
+	// A message is one JSON value, not one frame: a browser's WebSocket client
+	// fragments large messages (screenshots, AX trees, bodies), and Conn.Read joins
+	// the fragments into one stream that the decoder splits at value boundaries.
+	stream := &boundedStream{r: c.conn}
+	dec := json.NewDecoder(stream)
+	stream.consumed = dec.InputOffset
 	for {
-		var raw []byte
-		if err := websocket.Message.Receive(c.conn, &raw); err != nil {
+		var env cdpEnvelope
+		if err := dec.Decode(&env); err != nil {
 			c.stateMu.Lock()
 			c.closeErr = err
 			c.stateMu.Unlock()
 			return
-		}
-		var env cdpEnvelope
-		if err := json.Unmarshal(raw, &env); err != nil {
-			continue
 		}
 		if env.ID > 0 {
 			c.pendMu.Lock()
@@ -435,6 +463,23 @@ func (c *cdpClient) readLoop() {
 			c.handleEvent(env)
 		}
 	}
+}
+
+// boundedStream refuses a message that grows past maxCDPPayloadBytes: what the
+// decoder has read but not yet consumed is the message in progress.
+type boundedStream struct {
+	r        io.Reader
+	read     int64
+	consumed func() int64
+}
+
+func (s *boundedStream) Read(p []byte) (int, error) {
+	if s.read-s.consumed() > maxCDPPayloadBytes {
+		return 0, fmt.Errorf("CDP message exceeds %d bytes", maxCDPPayloadBytes)
+	}
+	n, err := s.r.Read(p)
+	s.read += int64(n)
+	return n, err
 }
 
 func (c *cdpClient) handleEvent(env cdpEnvelope) {
@@ -518,6 +563,21 @@ func (c *cdpClient) handleEvent(env cdpEnvelope) {
 			ts := c.bySession[p.SessionID]
 			if ts == nil && p.TargetID != "" {
 				ts = c.tabs[p.TargetID]
+			}
+			if ts != nil && ts.sessionID == p.SessionID && ts.parked {
+				// Parked on purpose: keep the tab's buffers; the next call re-attaches.
+				delete(c.attached, ts.targetID)
+				ts.mu.Lock()
+				for child := range ts.childSessions {
+					delete(c.bySession, child)
+				}
+				if len(ts.childSessions) > 0 {
+					ts.childSessions = map[string]bool{}
+					ts.bumpEpochLocked()
+				}
+				ts.mu.Unlock()
+				c.stateMu.Unlock()
+				return
 			}
 			if ts != nil && ts.sessionID == p.SessionID {
 				// Main tab session detached (crash / close / DevTools detach): evict cleanly so next call re-attaches.
@@ -958,8 +1018,15 @@ func (c *cdpClient) ensureAttached(ctx context.Context, targetID string) (*tabSe
 			return nil, err
 		}
 
-		ts := newTabSession(targetID, res.SessionID)
 		c.stateMu.Lock()
+		ts := c.tabs[targetID]
+		if ts == nil || ts.sessionID != res.SessionID {
+			ts = newTabSession(targetID, res.SessionID)
+		}
+		ts.mu.Lock()
+		ts.parked = false
+		ts.mu.Unlock()
+		ts.lastUsed.Store(time.Now().UnixNano())
 		c.tabs[targetID] = ts
 		c.bySession[res.SessionID] = ts
 		c.stateMu.Unlock()
@@ -1046,5 +1113,77 @@ func (c *cdpClient) sendAllowDialog(ctx context.Context, ts *tabSession, session
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+var extensionIdleDetach = 15 * time.Second // shortened by tests
+
+// detachIdleTabs parks extension tabs nobody has used for a while, so the
+// browser's "being debugged" bar only shows while lrmcp is actually working. A tab
+// holding state that lives only while attached (screencast, background wake,
+// emulation, logpoints, a trace, an open dialog) stays attached.
+func (c *cdpClient) detachIdleTabs() {
+	ticker := time.NewTicker(extensionIdleDetach / 3)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-ticker.C:
+		}
+		cutoff := time.Now().Add(-extensionIdleDetach).UnixNano()
+		c.traceMu.Lock()
+		tracing := ""
+		if c.traceActive {
+			tracing = c.traceSession
+		}
+		c.traceMu.Unlock()
+		c.heapMu.Lock()
+		heaps := len(c.heapSinks)
+		c.heapMu.Unlock()
+		type parking struct {
+			ts   *tabSession
+			done chan struct{}
+		}
+		var park []parking
+		c.stateMu.Lock()
+		for targetID, ts := range c.tabs {
+			if !c.attached[targetID] || c.attaching[targetID] != nil || ts.inflight.Load() > 0 || ts.lastUsed.Load() > cutoff || heaps > 0 {
+				continue
+			}
+			ts.mu.Lock()
+			pinned := ts.screencastOn || ts.bgCapturerOn || ts.bgFocusOn || ts.emulationActive || ts.logpoints || ts.openDialog || ts.sessionID == tracing
+			if !pinned {
+				ts.parked = true
+			}
+			ts.mu.Unlock()
+			if pinned {
+				continue
+			}
+			// Callers arriving now wait for the detach, then re-attach.
+			done := make(chan struct{})
+			c.attaching[targetID] = done
+			delete(c.attached, targetID)
+			park = append(park, parking{ts, done})
+		}
+		c.stateMu.Unlock()
+		for _, p := range park {
+			ctx, cancel := context.WithTimeout(c.ctx, 3*time.Second)
+			err := c.Send(ctx, "", "Target.detachFromTarget", map[string]any{"sessionId": p.ts.sessionID}, nil)
+			cancel()
+			c.stateMu.Lock()
+			if err != nil {
+				// Still attached as far as anyone can tell; keep using it.
+				p.ts.mu.Lock()
+				p.ts.parked = false
+				p.ts.mu.Unlock()
+				if c.tabs[p.ts.targetID] == p.ts {
+					c.attached[p.ts.targetID] = true
+				}
+			}
+			delete(c.attaching, p.ts.targetID)
+			close(p.done)
+			c.stateMu.Unlock()
+		}
 	}
 }

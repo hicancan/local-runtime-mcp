@@ -1,5 +1,6 @@
 import { packagedConfig } from './runtime_config.js';
-import { commandStream } from './connection.js';
+import { BridgeRejected, commandStream } from './connection.js';
+import { serveCDP } from './cdp.js';
 import { VERSION } from './version.js';
 import { installWebBridge } from './web_bridge.js';
 import { grants, roles, type View } from './grants.js';
@@ -77,19 +78,19 @@ chrome.alarms.onAlarm.addListener(alarm => {
 void chrome.alarms.create('bridge-reconnect', { periodInMinutes: 0.5 });
 void run(++generation);
 
-async function groupTabByURL(params: Dynamic) {
-  const url = typeof params?.url === 'string' ? params.url : '';
+async function groupTab(params: Dynamic) {
+  const targetId = typeof params?.target_id === 'string' ? params.target_id : '';
   const title = typeof params?.title === 'string' ? params.title.trim() : '';
-  if (!url || !title || !chrome.tabs.group || !chrome.tabGroups) return;
-  const tabs = await chrome.tabs.query({});
-  const match = [...tabs].reverse().find(t => t.id !== undefined && (t.url === url || t.pendingUrl === url));
-  if (!match?.id) return;
-  const groups = await chrome.tabGroups.query({ windowId: match.windowId });
+  if (!targetId || !title || !chrome.tabs.group || !chrome.tabGroups) return;
+  const tabId = (await chrome.debugger.getTargets()).find(t => t.id === targetId)?.tabId;
+  if (tabId === undefined) return;
+  const tab = await chrome.tabs.get(tabId);
+  const groups = await chrome.tabGroups.query({ windowId: tab.windowId });
   const existing = groups.find(g => g.title === title);
   if (existing) {
-    await chrome.tabs.group({ groupId: existing.id, tabIds: [match.id] });
+    await chrome.tabs.group({ groupId: existing.id, tabIds: [tabId] });
   } else {
-    const groupId = await chrome.tabs.group({ tabIds: [match.id] });
+    const groupId = await chrome.tabs.group({ tabIds: [tabId] });
     await chrome.tabGroups.update(groupId, { title, color: 'blue' });
   }
 }
@@ -105,23 +106,30 @@ async function run(currentGeneration: number) {
       if (!settings.token || settings.token.length < 32) return;
       const peer = { instance_id: settings.instanceId, boot_id: currentBoot, label: settings.label || 'Browser profile', browser: navigator.userAgent, extension_version: VERSION };
       if (currentGeneration !== generation) return;
+      const stream = new AbortController();
+      const stop = () => stream.abort();
+      abort.signal.addEventListener('abort', stop, { once: true });
       try {
         await commandStream(settings.address, settings.token, peer, abort.signal, () => {
           if (currentGeneration !== generation) return;
           browserConnected = true;
           connectionChanged();
           failures = 0;
+          void serveProfile(settings, currentBoot, stream.signal);
         }, command => {
           if (currentGeneration !== generation) return;
           if (command.method === 'tabs.group') {
-            void groupTabByURL(command.params || {}).catch(() => {});
+            void groupTab(command.params || {}).catch(() => {});
           }
         });
       } catch (error) {
         if (currentGeneration === generation) browserConnected = false;
+        if (error instanceof BridgeRejected && error.version && error.version !== VERSION) await reloadFor(error.version);
         failures++;
         console.warn('Local Runtime MCP web bridge disconnected:', error instanceof Error ? error.message : 'connection error');
       } finally {
+        stream.abort();
+        abort.signal.removeEventListener('abort', stop);
         if (currentGeneration === generation) {
           browserConnected = false;
           connectionChanged();
@@ -132,6 +140,27 @@ async function run(currentGeneration: number) {
       if (currentGeneration === generation) await delay(1000);
     }
   } finally { if (currentGeneration === generation) running = false; }
+}
+
+// While the control stream is up, this profile also serves CDP to lrmcp; a dropped
+// CDP socket is reopened, and closing the control stream ends it.
+async function serveProfile(settings: BridgeSettings, boot: string, signal: AbortSignal) {
+  while (!signal.aborted) {
+    try {
+      await serveCDP(settings.address, { token: settings.token, instance_id: settings.instanceId, boot_id: boot }, signal);
+    } catch (error) {
+      if (!signal.aborted) console.warn('Local Runtime MCP CDP endpoint disconnected:', error instanceof Error ? error.message : 'connection error');
+    }
+    if (!signal.aborted) await delay(2000);
+  }
+}
+
+// Once per lrmcp version, so files that were never updated cannot loop reloads.
+async function reloadFor(version: string) {
+  const { reloadedFor } = await chrome.storage.local.get({ reloadedFor: '' });
+  if (reloadedFor === version) return;
+  await chrome.storage.local.set({ reloadedFor: version });
+  chrome.runtime.reload();
 }
 
 function tabHandle(tabId: number): string {

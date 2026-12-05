@@ -22,7 +22,7 @@ func startMockCDPServer(t *testing.T) (*httptest.Server, string) {
 	t.Helper()
 	var mu sync.Mutex
 	targets := map[string]map[string]any{
-		"T1": {"targetId": "T1", "type": "page", "title": "Home", "url": "https://example.com", "browserContextId": "CTX-DEFAULT"},
+		"T1": {"targetId": "T1", "type": "page", "title": "Home", "url": "https://example.com"},
 	}
 	targetSeq := 0
 	docRequested := map[string]bool{}
@@ -64,14 +64,10 @@ func startMockCDPServer(t *testing.T) (*httptest.Server, string) {
 				sendJSON(map[string]any{"id": req.ID, "result": map[string]any{"targetInfos": infos}})
 			case "Target.createTarget":
 				u, _ := params["url"].(string)
-				if hidden, _ := params["hidden"].(bool); hidden {
-					sendJSON(map[string]any{"id": req.ID, "result": map[string]any{"targetId": "T_HIDDEN"}})
-					continue
-				}
 				mu.Lock()
 				targetSeq++
 				id := "T_NEW_" + strings.ReplaceAll(strings.ReplaceAll(u, "https://", ""), ":", "_") + "_" + string(rune('0'+targetSeq))
-				targets[id] = map[string]any{"targetId": id, "type": "page", "title": "", "url": u, "browserContextId": "CTX-DEFAULT"}
+				targets[id] = map[string]any{"targetId": id, "type": "page", "title": "", "url": u}
 				mu.Unlock()
 				sendJSON(map[string]any{"id": req.ID, "result": map[string]any{"targetId": id}})
 			case "Target.closeTarget":
@@ -207,8 +203,6 @@ func startMockCDPServer(t *testing.T) (*httptest.Server, string) {
 			case "Runtime.evaluate":
 				expr, _ := params["expression"].(string)
 				switch {
-				case strings.Contains(expr, "profile_path"):
-					sendJSON(map[string]any{"id": req.ID, "result": map[string]any{"result": map[string]any{"value": `C:\Users\me\AppData\Local\Mock\User Data\Default`}}})
 				case expr == "document.readyState":
 					sendJSON(map[string]any{"id": req.ID, "result": map[string]any{"result": map[string]any{"value": "complete"}}})
 				case strings.Contains(expr, "performance.getEntriesByType('navigation')"):
@@ -240,10 +234,14 @@ func startMockCDPServer(t *testing.T) (*httptest.Server, string) {
 				sendJSON(map[string]any{"id": req.ID, "result": map[string]any{}})
 			case "Debugger.setBreakpointByUrl":
 				sendJSON(map[string]any{"id": req.ID, "result": map[string]any{"breakpointId": "bp-1"}})
-			case "Target.getBrowserContexts":
-				sendJSON(map[string]any{"id": req.ID, "result": map[string]any{"browserContextIds": []string{}, "defaultBrowserContextId": "CTX-DEFAULT"}})
-			case "Target.getTargetInfo":
-				sendJSON(map[string]any{"id": req.ID, "result": map[string]any{"targetInfo": map[string]any{"targetId": params["targetId"], "browserContextId": "CTX-DEFAULT"}}})
+			case "Target.detachFromTarget":
+				sess, _ := params["sessionId"].(string)
+				mu.Lock()
+				tid := sessTarget[sess]
+				delete(sessTarget, sess)
+				mu.Unlock()
+				sendJSON(map[string]any{"method": "Target.detachedFromTarget", "params": map[string]any{"sessionId": sess, "targetId": tid}})
+				sendJSON(map[string]any{"id": req.ID, "result": map[string]any{}})
 			default:
 				sendJSON(map[string]any{"id": req.ID, "result": map[string]any{}})
 			}

@@ -30,27 +30,30 @@ const ExtensionVersion = version.Version
 // DesktopGate reserves the shared interactive desktop for a visible browser operation.
 type DesktopGate func(context.Context, string) (context.Context, func(), error)
 
-// Bridge unifies:
-//  1. Direct native browser-level CDP connections (via DevToolsActivePort or explicit
-//     cdp_endpoints) — the single source of truth for ALL browser automation, full
-//     Chrome DevTools, and browser-process-level Tracing.start.
-//  2. The thin loopback extension server (127.0.0.1:9315) strictly for Web-to-Local
-//     capabilities (/v1/web), owner grants panel (/v1/grants), and optional Edge
-//     visual Tab Group styling — zero chrome.debugger overlap.
+// Bridge reaches browsers over CDP, one connection per identity:
+//  1. Each owner profile through its lrmcp extension (/v1/cdp on the loopback
+//     bridge, chrome.debugger inside): consented once at install, never prompting,
+//     confined to that profile's tabs.
+//  2. A browser's remote debugging port (DevToolsActivePort or cdp_endpoints) only
+//     for what the browser root alone can do (heap snapshots, browser-wide traces,
+//     raw root CDP), for configured endpoints, and for the headless sandbox.
+//
+// The same loopback server carries the extension's control stream, Web-to-Local
+// calls (/v1/web) and the owner's grants panel (/v1/grants).
 type Bridge struct {
 	configured     bool
 	disableAutoCDP bool
 	cdpEndpoints   []string
 	defaultProfile string
 	stateDir       string
-	contextsMu     sync.Mutex
+	installs       []browserInstall
 	unavailable    string
 	address        string
 	token          string
 	server         *http.Server
 
 	mu           sync.Mutex
-	cdpConns     map[string]*cdpEntry // browserID -> managed CDP connection
+	cdpConns     map[string]*cdpEntry // install id (port) or profile id (extension) -> CDP connection
 	lastDiscover time.Time
 	tabOwners    map[string]*tabOwnership
 	instances    map[string]*instance // thin extension peers (for web_bridge + tab groups)
@@ -69,10 +72,8 @@ type Bridge struct {
 	sockets   map[*websocket.Conn]struct{}
 	socketWG  sync.WaitGroup
 
-	sandboxMu   sync.Mutex
-	sandbox     *sandboxProcess
-	probe       string
-	probeServer *http.Server
+	sandboxMu sync.Mutex
+	sandbox   *sandboxProcess
 }
 
 type cdpEntry struct {
@@ -85,7 +86,11 @@ type cdpEntry struct {
 	dialDone   chan struct{}
 	dialErr    error
 	rejectedFP string
-	contexts   map[string]string // profile dir -> browserContextId, learned per browser run
+	// extension marks a profile's extension endpoint, which lives exactly as long
+	// as its socket; install and instanceID name its browser and extension.
+	extension  bool
+	install    string
+	instanceID string
 }
 
 type tabOwnership struct {
@@ -271,12 +276,14 @@ func Start(ctx context.Context, configuration config.Browser) (*Bridge, error) {
 		cancel:         cancel,
 		prefix:         rand.Text(),
 	}
+	if !configuration.DisableAutoCDP {
+		bridge.installs = knownInstalls()
+	}
 
 	// Discover local Chromium DevToolsActivePort files & configured CDP endpoints immediately.
 	bridge.refreshDiscovered(true)
 
-	// Optionally start the thin extension bridge (127.0.0.1:9315) for Web Bridge,
-	// owner Grants panel, and visual Tab Groups (never chrome.debugger).
+	// The loopback bridge (127.0.0.1:9315) the extension in every profile connects to.
 	if configuration.Token != "" {
 		listen := configuration.Listen
 		if listen == "" {
@@ -289,6 +296,7 @@ func Start(ctx context.Context, configuration config.Browser) (*Bridge, error) {
 			bridge.address = listener.Addr().String()
 			mux := http.NewServeMux()
 			mux.Handle("/v1/connect", websocket.Server{Handshake: bridge.socketHandshake, Handler: bridge.connect})
+			mux.Handle("/v1/cdp", websocket.Server{Handshake: bridge.socketHandshake, Handler: bridge.serveExtensionCDP})
 			mux.HandleFunc("/v1/web", bridge.receiveWeb)
 			mux.HandleFunc("/v1/grants", bridge.receiveGrants)
 			bridge.server = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
@@ -338,12 +346,6 @@ func (b *Bridge) Close(ctx context.Context) error {
 			cl.Close()
 		}
 		b.stopSandbox()
-		b.mu.Lock()
-		probe := b.probeServer
-		b.mu.Unlock()
-		if probe != nil {
-			_ = probe.Close()
-		}
 		for _, socket := range sockets {
 			_ = socket.SetDeadline(time.Now())
 			_ = socket.Close()
@@ -396,11 +398,7 @@ func (b *Bridge) refreshDiscovered(force bool) {
 		active[d.ID] = true
 		existing, ok := b.cdpConns[d.ID]
 		if !ok {
-			b.cdpConns[d.ID] = &cdpEntry{
-				discovered: d,
-				state:      "offline",
-				contexts:   b.savedContextsLocked(d),
-			}
+			b.cdpConns[d.ID] = &cdpEntry{discovered: d, state: "offline"}
 			continue
 		}
 		if existing.discovered.Fingerprint != d.Fingerprint {
@@ -414,14 +412,13 @@ func (b *Bridge) refreshDiscovered(force bool) {
 			existing.state = "offline"
 			existing.rejectedFP = ""
 			existing.lastError = ""
-			existing.contexts = b.savedContextsLocked(d)
 		} else if existing.client != nil && !existing.client.Alive() {
 			existing.client = nil
 			existing.state = "offline"
 		}
 	}
 	for id, entry := range b.cdpConns {
-		if !active[id] && (entry.client == nil || !entry.client.Alive()) {
+		if !entry.extension && !active[id] && (entry.client == nil || !entry.client.Alive()) {
 			delete(b.cdpConns, id)
 		}
 	}
@@ -457,13 +454,17 @@ func (b *Bridge) Status() Status {
 			st = "connected"
 			status.Connected = true
 		}
-		browserStr := entry.discovered.Label
+		label := entry.discovered.Label
+		if entry.extension && entry.client != nil {
+			label = entry.client.label
+		}
+		browserStr := label
 		if entry.client != nil && entry.client.ProductVersion() != "" {
 			browserStr = entry.client.ProductVersion()
 		}
 		status.Instances = append(status.Instances, InstanceStatus{
 			BrowserID:        id,
-			Label:            entry.discovered.Label,
+			Label:            label,
 			Browser:          browserStr,
 			State:            st,
 			CDPURL:           entry.discovered.WSURL,
@@ -492,26 +493,30 @@ func (b *Bridge) Connect(ctx context.Context, browserID string) (InstanceStatus,
 	return InstanceStatus{BrowserID: cl.id, Label: cl.label, Browser: cl.ProductVersion(), State: "connected", Connected: true, LastSeen: time.Now()}, nil
 }
 
-// rootClient is a browser-wide connection: raw root CDP, tracing, connecting. A
-// scoped caller holds no owner browser as a whole, only granted profiles in it.
+// rootClient is a connection used without a tab: raw root CDP, tracing,
+// connecting. A port reaches a whole browser, so a scoped caller gets only the
+// sandbox's port or a granted profile's extension endpoint, which is confined to it.
 func (b *Bridge) rootClient(ctx context.Context, browserID string, forceRetry bool) (*cdpClient, error) {
 	cl, err := b.resolveClient(ctx, browserID, forceRetry)
 	if err != nil {
 		return nil, err
 	}
-	if scopeFrom(ctx) != nil && cl.id != SandboxProfile {
+	if scope := scopeFrom(ctx); scope != nil && cl.id != SandboxProfile && !(cl.ext && scope.allows(cl.id)) {
 		return nil, errOutsideScope
 	}
 	return cl, nil
 }
 
+// resolveClient finds the connection for an id: a profile ("edge/Default") by its
+// extension, an install ("edge"), configured endpoint or the sandbox by its port.
+// Empty means the default profile.
 func (b *Bridge) resolveClient(ctx context.Context, browserID string, forceRetry bool) (*cdpClient, error) {
-	if browserID == "" {
-		p, err := b.ResolveProfile(ctx, "")
+	if browserID == "" || strings.Contains(browserID, "/") {
+		p, err := b.ResolveProfile(ctx, browserID)
 		if err != nil {
 			return nil, err
 		}
-		browserID = p.BrowserID
+		return b.profileClient(ctx, p)
 	}
 	if browserID == SandboxProfile {
 		if err := b.ensureSandbox(ctx); err != nil {
@@ -630,11 +635,6 @@ func (b *Bridge) resolveClient(ctx context.Context, browserID string, forceRetry
 	}
 
 	cl, err := dialCDP(dialCtx, disc.ID, disc.Label, wsURL, disc.Fingerprint)
-	if err == nil && disc.ID != SandboxProfile {
-		// Before anyone gets the connection, so no caller ever sees the default
-		// profile's tabs as belonging to nobody. A failure leaves it unknown, never guessed.
-		_ = b.identifyDefaultContext(dialCtx, cl, disc)
-	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return finishDial(nil, "offline", err, false)
@@ -668,27 +668,46 @@ func (b *Bridge) resolveTab(ctx context.Context, tabID string) (*cdpClient, stri
 	if err != nil {
 		return nil, "", err
 	}
+	if scope := scopeFrom(ctx); scope != nil {
+		// A handle names its connection, and a connection is one identity.
+		if profile := b.entryProfile(browserID); profile == "" || !scope.allows(profile) {
+			return nil, "", errOutsideScope
+		}
+	}
 	cl, err := b.resolveClient(ctx, browserID, false)
 	if err != nil {
 		return nil, "", err
 	}
-	if scope := scopeFrom(ctx); scope != nil && cl.id != SandboxProfile {
-		var info struct {
-			TargetInfo struct {
-				BrowserContextID string `json:"browserContextId"`
-			} `json:"targetInfo"`
-		}
-		if err := cl.Send(ctx, "", "Target.getTargetInfo", map[string]any{"targetId": targetID}, &info); err != nil {
-			return nil, "", err
-		}
-		b.mu.Lock()
-		profile := b.contextProfileLocked(cl.id, info.TargetInfo.BrowserContextID)
-		b.mu.Unlock()
-		if profile == "" || !scope.allows(profile) {
-			return nil, "", errOutsideScope
-		}
-	}
 	return cl, targetID, nil
+}
+
+// entryProfile is the one profile a connection reaches: the extension's own, the
+// sandbox, or a configured endpoint's. An owner install's port reaches a whole
+// browser, so it is no single profile.
+func (b *Bridge) entryProfile(id string) string {
+	if id == SandboxProfile {
+		return SandboxProfile
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	entry := b.cdpConns[id]
+	switch {
+	case entry == nil:
+		return ""
+	case entry.extension:
+		return id
+	case entry.discovered.Source == "config":
+		return profileID(id, "Default")
+	}
+	return ""
+}
+
+// installOf names the browser install of a connection.
+func (c *cdpClient) installOf() string {
+	if c.ext {
+		return c.install
+	}
+	return c.id
 }
 
 func (b *Bridge) acquireDesktopIfNeeded(ctx context.Context, controlID string, visible bool) (context.Context, func(), error) {
@@ -714,30 +733,117 @@ func (b *Bridge) acquireDesktopIfNeeded(ctx context.Context, controlID string, v
 	return controlled, release, nil
 }
 
-// Tabs lists controllable tabs (and optionally service workers/all targets) in browserID.
-func (b *Bridge) Tabs(ctx context.Context, browserID string) ([]Tab, error) {
-	return b.TabsWithOptions(ctx, browserID, false)
+// Tabs lists controllable tabs (and optionally service workers) of ref: one
+// profile (id, name or dir), every connected profile of an install ("edge"), or,
+// when empty, every profile the caller can reach.
+func (b *Bridge) Tabs(ctx context.Context, ref string) ([]Tab, error) {
+	return b.TabsWithOptions(ctx, ref, false)
 }
 
-func (b *Bridge) TabsWithOptions(ctx context.Context, browserID string, includeWorkers bool) ([]Tab, error) {
-	cl, err := b.resolveClient(ctx, browserID, false)
+func (b *Bridge) TabsWithOptions(ctx context.Context, ref string, includeWorkers bool) ([]Tab, error) {
+	clients, err := b.tabClients(ctx, strings.TrimSpace(ref))
 	if err != nil {
 		return nil, err
 	}
+	tabs := []Tab{}
+	for _, cl := range clients {
+		got, err := b.clientTabs(ctx, cl, includeWorkers)
+		if err != nil {
+			if len(clients) == 1 {
+				return nil, err
+			}
+			continue
+		}
+		tabs = append(tabs, got...)
+	}
+	return tabs, nil
+}
+
+func (b *Bridge) tabClients(ctx context.Context, ref string) ([]*cdpClient, error) {
+	scope := scopeFrom(ctx)
+	b.refreshDiscovered(false)
+	var out []*cdpClient
+	var ports []string
+	known := false
+	b.mu.Lock()
+	for id, entry := range b.cdpConns {
+		profile := ""
+		switch {
+		case entry.extension:
+			profile = id
+			if ref != "" && ref != id && ref != entry.install {
+				continue
+			}
+		case entry.discovered.Source == "config":
+			profile = profileID(id, "Default")
+			if ref != "" && ref != id && ref != profile {
+				continue
+			}
+		case id == SandboxProfile: // present only while it runs
+			profile = SandboxProfile
+			if ref != "" && ref != id {
+				continue
+			}
+		default:
+			continue
+		}
+		known = true
+		if scope != nil && !scope.allows(profile) {
+			continue
+		}
+		if entry.extension {
+			if entry.client != nil && entry.client.Alive() {
+				out = append(out, entry.client)
+			}
+		} else {
+			ports = append(ports, id)
+		}
+	}
+	b.mu.Unlock()
+	for _, install := range b.installs {
+		known = known || ref == install.id
+	}
+	for _, id := range ports {
+		cl, err := b.resolveClient(ctx, id, false)
+		if err != nil {
+			if ref != "" {
+				return nil, err
+			}
+			continue
+		}
+		out = append(out, cl)
+	}
+	if ref == "" || known {
+		sort.Slice(out, func(i, j int) bool { return out[i].id < out[j].id })
+		return out, nil
+	}
+	p, err := b.ResolveProfile(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	if scope != nil && !scope.allows(p.ID) {
+		return nil, errOutsideScope
+	}
+	cl, err := b.profileClient(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return []*cdpClient{cl}, nil
+}
+
+func (b *Bridge) clientTabs(ctx context.Context, cl *cdpClient, includeWorkers bool) ([]Tab, error) {
 	var res struct {
 		TargetInfos []struct {
 			TargetID string `json:"targetId"`
 			Type     string `json:"type"`
 			Title    string `json:"title"`
 			URL      string `json:"url"`
-			Attached bool   `json:"attached"`
-			Context  string `json:"browserContextId"`
 		} `json:"targetInfos"`
 	}
 	if err := cl.Send(ctx, "", "Target.getTargets", nil, &res); err != nil {
 		return nil, err
 	}
-	scope := scopeFrom(ctx)
+	profile := b.entryProfile(cl.id)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	tabs := make([]Tab, 0, len(res.TargetInfos))
@@ -754,10 +860,6 @@ func (b *Bridge) TabsWithOptions(ctx context.Context, browserID string, includeW
 		default:
 			continue
 		}
-		profile := b.contextProfileLocked(cl.id, info.Context)
-		if scope != nil && (profile == "" || !scope.allows(profile)) {
-			continue
-		}
 		handle := makeTabHandle(cl.id, info.TargetID)
 		handed := false
 		if own := b.tabOwners[handle]; own != nil {
@@ -766,7 +868,7 @@ func (b *Bridge) TabsWithOptions(ctx context.Context, browserID string, includeW
 		tabs = append(tabs, Tab{
 			ID:        handle,
 			TargetID:  info.TargetID,
-			BrowserID: cl.id,
+			BrowserID: cl.installOf(),
 			Type:      info.Type,
 			Title:     info.Title,
 			URL:       info.URL,
@@ -777,9 +879,9 @@ func (b *Bridge) TabsWithOptions(ctx context.Context, browserID string, includeW
 	return tabs, nil
 }
 
-// OpenWithOptions opens a tab in exactly one profile. In the browser's default
-// context Target.createTarget opens it silently; any other profile only accepts new
-// tabs through the browser itself, so the tab is launched there and found by a nonce.
+// OpenWithOptions opens a tab in exactly one profile, in the background unless
+// asked to be active: an owner profile's extension creates it there, the sandbox
+// gives each tab a window of its own so it keeps drawing.
 func (b *Bridge) OpenWithOptions(ctx context.Context, opts OpenOptions) (Tab, error) {
 	if opts.URL == "" {
 		opts.URL = "about:blank"
@@ -791,66 +893,40 @@ func (b *Bridge) OpenWithOptions(ctx context.Context, opts OpenOptions) (Tab, er
 	if scope := scopeFrom(ctx); scope != nil && !scope.allows(profile.ID) {
 		return Tab{}, errOutsideScope
 	}
-	cl, err := b.resolveClient(ctx, profile.BrowserID, false)
+	cl, err := b.profileClient(ctx, profile)
 	if err != nil {
 		return Tab{}, err
 	}
-	launch := false
-	if profile.ID != SandboxProfile {
-		known, defaultCtx, err := b.profileContext(ctx, cl, profile)
-		if err != nil {
-			return Tab{}, err
-		}
-		launch = known == "" || known != defaultCtx
-	}
-	// A launched tab comes to the front of its profile's window, so it takes the desktop like an active tab.
-	opCtx, release, err := b.acquireDesktopIfNeeded(ctx, opts.ControlID, (opts.Active || launch) && profile.ID != SandboxProfile)
+	opCtx, release, err := b.acquireDesktopIfNeeded(ctx, opts.ControlID, opts.Active && profile.ID != SandboxProfile)
 	if err != nil {
 		return Tab{}, err
 	}
 	defer release()
 
-	// Start blank (or at the probe page), attach & enable Network/Page/Runtime/DOM,
-	// then navigate via Page.navigate so main-document requests are captured
-	// from byte 0 and waitReady never mistakes the initial page for loaded.
-	var targetID string
-	if launch {
-		if targetID, err = b.launchInProfile(opCtx, cl, profile); err != nil {
-			return Tab{}, err
-		}
-	} else {
-		var created struct {
-			TargetID string `json:"targetId"`
-		}
-		params := map[string]any{"url": "about:blank", "background": !opts.Active}
-		if profile.ID == SandboxProfile {
-			// Headless still skips frames for a background tab; a window of its own keeps every sandbox page drawing.
-			params = map[string]any{"url": "about:blank", "newWindow": true}
-		}
-		if err := cl.Send(opCtx, "", "Target.createTarget", params, &created); err != nil {
-			return Tab{}, err
-		}
-		if created.TargetID == "" {
-			return Tab{}, errors.New("browser did not return targetId")
-		}
-		targetID = created.TargetID
-		if profile.ID != SandboxProfile {
-			var info struct {
-				TargetInfo struct {
-					BrowserContextID string `json:"browserContextId"`
-				} `json:"targetInfo"`
-			}
-			if cl.Send(opCtx, "", "Target.getTargetInfo", map[string]any{"targetId": targetID}, &info) == nil {
-				b.learnContext(profile.BrowserID, profile.Dir, info.TargetInfo.BrowserContextID)
-			}
-		}
+	// Start blank, attach & enable Network/Page/Runtime/DOM, then navigate via
+	// Page.navigate so main-document requests are captured from byte 0 and
+	// waitReady never mistakes the initial page for loaded.
+	var created struct {
+		TargetID string `json:"targetId"`
 	}
+	params := map[string]any{"url": "about:blank", "background": !opts.Active}
+	if profile.ID == SandboxProfile {
+		// Headless still skips frames for a background tab; a window of its own keeps every sandbox page drawing.
+		params = map[string]any{"url": "about:blank", "newWindow": true}
+	}
+	if err := cl.Send(opCtx, "", "Target.createTarget", params, &created); err != nil {
+		return Tab{}, err
+	}
+	if created.TargetID == "" {
+		return Tab{}, errors.New("browser did not return targetId")
+	}
+	targetID := created.TargetID
 
 	ts, err := cl.ensureAttached(opCtx, targetID)
 	if err != nil {
 		return Tab{}, err
 	}
-	if opts.URL != "about:blank" || launch {
+	if opts.URL != "about:blank" {
 		ts.mu.Lock()
 		prevNav := ts.navSeq
 		ts.mu.Unlock()
@@ -866,7 +942,7 @@ func (b *Bridge) OpenWithOptions(ctx context.Context, opts OpenOptions) (Tab, er
 		if navRes.ErrorText != "" {
 			return Tab{}, fmt.Errorf("navigate %s: %s", opts.URL, navRes.ErrorText)
 		}
-		_ = cl.waitNavigation(opCtx, ts, loadCh, prevNav, !launch, 20*time.Second)
+		_ = cl.waitNavigation(opCtx, ts, loadCh, prevNav, true, 20*time.Second)
 	}
 	title, finalURL := cl.targetMeta(opCtx, targetID)
 	if finalURL == "" {
@@ -893,43 +969,48 @@ func (b *Bridge) OpenWithOptions(ctx context.Context, opts OpenOptions) (Tab, er
 		}
 		b.mu.Unlock()
 	}
-	if opts.SessionName != "" && profile.ID != SandboxProfile {
-		go b.notifyTabGroup(finalURL, opts.SessionName)
+	if opts.SessionName != "" && cl.ext {
+		b.notifyTabGroup(cl.id, targetID, opts.SessionName)
 	}
 	return Tab{
 		ID:        handle,
 		TargetID:  targetID,
-		BrowserID: cl.id,
+		BrowserID: cl.installOf(),
 		Type:      "page",
 		Title:     title,
 		URL:       finalURL,
-		Active:    opts.Active || launch,
+		Active:    opts.Active,
 		Profile:   profile.ID,
 		Visible:   visible,
 	}, nil
 }
 
-func (b *Bridge) notifyTabGroup(tabURL, groupName string) {
-	payload, err := json.Marshal(map[string]any{"url": tabURL, "title": groupName})
+// notifyTabGroup asks the extension of the tab's profile to file it under groupName.
+func (b *Bridge) notifyTabGroup(profile, targetID, groupName string) {
+	payload, err := json.Marshal(map[string]any{"target_id": targetID, "title": groupName})
 	if err != nil {
 		return
 	}
 	b.mu.Lock()
-	for _, inst := range b.instances {
-		if inst.socket != nil && time.Since(inst.lastSeen) < 35*time.Second {
-			select {
-			case inst.commands <- command{
-				ID:       fmt.Sprintf("%s-%d", b.prefix, b.sequence.Add(1)),
-				BootID:   inst.peer.BootID,
-				Deadline: time.Now().Add(5 * time.Second).UnixMilli(),
-				Method:   "tabs.group",
-				Params:   payload,
-			}:
-			default:
-			}
-		}
+	defer b.mu.Unlock()
+	entry := b.cdpConns[profile]
+	if entry == nil || !entry.extension {
+		return
 	}
-	b.mu.Unlock()
+	inst := b.instances[entry.instanceID]
+	if inst == nil || inst.socket == nil {
+		return
+	}
+	select {
+	case inst.commands <- command{
+		ID:       fmt.Sprintf("%s-%d", b.prefix, b.sequence.Add(1)),
+		BootID:   inst.peer.BootID,
+		Deadline: time.Now().Add(5 * time.Second).UnixMilli(),
+		Method:   "tabs.group",
+		Params:   payload,
+	}:
+	default:
+	}
 }
 
 func (c *cdpClient) waitNavigation(ctx context.Context, ts *tabSession, loadCh <-chan struct{}, prevNav int, requireLeaveBlank bool, timeout time.Duration) error {
@@ -1192,12 +1273,35 @@ func (b *Bridge) TraceStart(ctx context.Context, opts TraceStartOptions) error {
 	return cl.traceStart(ctx, opts, reloadTargetID)
 }
 
+// TraceStop ends the trace running on browserID: the connection itself, or any of
+// an install's connections; empty means whichever connection is tracing.
 func (b *Bridge) TraceStop(ctx context.Context, browserID, filePath string) (TraceSummary, error) {
-	cl, err := b.rootClient(ctx, browserID, false)
-	if err != nil {
-		return TraceSummary{}, err
+	scope := scopeFrom(ctx)
+	var tracing []*cdpClient
+	b.mu.Lock()
+	for id, entry := range b.cdpConns {
+		cl := entry.client
+		if cl == nil || !cl.Alive() || !cl.tracing() || browserID != "" && browserID != id && browserID != cl.installOf() {
+			continue
+		}
+		if scope != nil && id != SandboxProfile && !(cl.ext && scope.allows(id)) {
+			continue
+		}
+		tracing = append(tracing, cl)
 	}
-	return cl.traceStop(ctx, filePath)
+	b.mu.Unlock()
+	switch len(tracing) {
+	case 1:
+		return tracing[0].traceStop(ctx, filePath)
+	case 0:
+		return TraceSummary{}, errors.New("no active browser trace to stop")
+	}
+	ids := make([]string, 0, len(tracing))
+	for _, cl := range tracing {
+		ids = append(ids, cl.id)
+	}
+	sort.Strings(ids)
+	return TraceSummary{}, fmt.Errorf("several traces are running (%s); pass the one to stop", strings.Join(ids, ", "))
 }
 
 func (b *Bridge) Emulate(ctx context.Context, tabID string, opts EmulateOptions) error {
@@ -1220,6 +1324,18 @@ func (b *Bridge) HeapSnapshot(ctx context.Context, tabID, filePath string) (Heap
 	cl, targetID, err := b.resolveTab(ctx, tabID)
 	if err != nil {
 		return HeapSnapshotResult{}, err
+	}
+	if cl.ext {
+		// chrome.debugger has no HeapProfiler: this one goes through the browser's
+		// own remote debugging port, which reaches the whole browser.
+		if scopeFrom(ctx) != nil {
+			return HeapSnapshotResult{}, errors.New("heap snapshots need the browser's remote debugging port, which only the owner can use")
+		}
+		port, err := b.rootClient(ctx, cl.install, false)
+		if err != nil {
+			return HeapSnapshotResult{}, fmt.Errorf("heap snapshot needs %s's remote debugging port: %w", cl.install, err)
+		}
+		cl = port
 	}
 	return cl.heapSnapshotTab(ctx, targetID, filePath)
 }

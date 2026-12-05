@@ -3,7 +3,7 @@
     "message": "Local Runtime MCP"
   },
   "extDescription": {
-    "message": "Allow selected websites to invoke workflows on this computer."
+    "message": "Connects this browser profile to lrmcp on this computer, and lets selected websites invoke its workflows."
   },
   "connected": {
     "message": "Connected to lrmcp"

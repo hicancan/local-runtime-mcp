@@ -3,7 +3,7 @@
     "message": "Local Runtime MCP"
   },
   "extDescription": {
-    "message": "允许选定的网站调用本机工作流。"
+    "message": "把这个浏览器身份接入本机 lrmcp，并允许选定的网站调用本机工作流。"
   },
   "connected": {
     "message": "已连接 lrmcp"

@@ -166,8 +166,7 @@ type Browser struct {
 	// DefaultProfile names the owner's profile used when a caller names none, as
 	// "<browser_id>/<profile dir>" (for example "edge/Default").
 	DefaultProfile string `yaml:"default_profile,omitempty"`
-	// StateDir holds what lrmcp keeps about browsers (the sandbox profile and the
-	// profile each browser context belongs to); derived from the config location.
+	// StateDir holds the sandbox browser's own profile; derived from the config location.
 	StateDir string `yaml:"-"`
 }
 

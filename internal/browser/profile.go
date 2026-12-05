@@ -5,21 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
-	"time"
 )
 
-// A browser install owns one user-data-dir, one DevToolsActivePort and one CDP
-// endpoint; a profile inside it is the identity (cookies, logins, extensions).
-// So the profile, not the install, is what a caller chooses and what a grant names.
+// A browser install owns one user-data-dir; a profile inside it is the identity
+// (cookies, logins, extensions). So the profile, not the install, is what a caller
+// chooses and what a grant names. The lrmcp extension is lrmcp's presence in a
+// profile: its connection is that profile's CDP endpoint, so a profile is reachable
+// exactly when its extension is connected, and every tab it lists is its own.
 
 // SandboxProfile is the agent-owned headless instance: its own user-data-dir, never
 // any of the owner's logins, and pages that always render because nothing occludes them.
@@ -31,8 +29,10 @@ type Profile struct {
 	BrowserID string `json:"browser_id"`
 	Dir       string `json:"dir"`
 	Name      string `json:"name,omitempty"`
-	Open      bool   `json:"open"`
-	Default   bool   `json:"default,omitempty"`
+	// Connected says lrmcp can reach the profile now: its extension is connected
+	// (always true for the sandbox and configured endpoints).
+	Connected bool `json:"connected"`
+	Default   bool `json:"default,omitempty"`
 	// Renders says when pages draw frames: "always" for the sandbox; "when_visible"
 	// for owner profiles, where a background or occluded tab gets no frames.
 	Renders string `json:"renders"`
@@ -43,62 +43,63 @@ func profileID(browserID, dir string) string { return browserID + "/" + dir }
 // localState is the part of <user-data-dir>/Local State naming the profiles.
 type localState struct {
 	Profile struct {
-		InfoCache          map[string]struct{ Name string } `json:"info_cache"`
-		LastActiveProfiles []string                         `json:"last_active_profiles"`
+		InfoCache map[string]struct{ Name string } `json:"info_cache"`
 	} `json:"profile"`
 }
 
-func readProfiles(d DiscoveredBrowser) []Profile {
-	if d.ID == SandboxProfile {
-		return []Profile{{ID: SandboxProfile, BrowserID: SandboxProfile, Dir: "Default", Name: "lrmcp sandbox", Open: true, Renders: "always"}}
-	}
-	single := []Profile{{ID: profileID(d.ID, "Default"), BrowserID: d.ID, Dir: "Default", Open: true, Renders: "when_visible"}}
-	if d.UserDataDir == "" {
-		return single
-	}
-	data, err := os.ReadFile(filepath.Join(d.UserDataDir, "Local State"))
+// installProfiles names every profile of an install from its Local State.
+func installProfiles(install browserInstall) []Profile {
+	data, err := os.ReadFile(filepath.Join(install.userDataDir, "Local State"))
 	if err != nil {
-		return single
+		return nil
 	}
 	var state localState
-	if json.Unmarshal(data, &state) != nil || len(state.Profile.InfoCache) == 0 {
-		return single
+	if json.Unmarshal(data, &state) != nil {
+		return nil
 	}
 	out := make([]Profile, 0, len(state.Profile.InfoCache))
 	for dir, info := range state.Profile.InfoCache {
-		out = append(out, Profile{
-			ID: profileID(d.ID, dir), BrowserID: d.ID, Dir: dir, Name: info.Name,
-			Open: slices.Contains(state.Profile.LastActiveProfiles, dir), Renders: "when_visible",
-		})
+		out = append(out, Profile{ID: profileID(install.id, dir), BrowserID: install.id, Dir: dir, Name: info.Name, Renders: "when_visible"})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
 
-// Profiles lists every profile of every running install plus the sandbox, as the
-// caller's scope may see them.
+// Profiles lists the owner's profiles of every known install, the configured
+// endpoints and the sandbox, as the caller's scope may see them.
 func (b *Bridge) Profiles(ctx context.Context) []Profile {
 	b.refreshDiscovered(false)
+	byID := map[string]Profile{}
+	for _, install := range b.installs {
+		for _, p := range installProfiles(install) {
+			byID[p.ID] = p
+		}
+	}
 	b.mu.Lock()
-	installs := make([]DiscoveredBrowser, 0, len(b.cdpConns)+1)
-	for _, entry := range b.cdpConns {
-		if entry.discovered.ID != SandboxProfile {
-			installs = append(installs, entry.discovered)
+	for id, entry := range b.cdpConns {
+		switch {
+		case entry.extension:
+			p, ok := byID[id]
+			if !ok {
+				p = Profile{ID: id, BrowserID: entry.install, Dir: strings.TrimPrefix(id, entry.install+"/"), Renders: "when_visible"}
+			}
+			p.Connected = entry.client != nil && entry.client.Alive()
+			byID[id] = p
+		case entry.discovered.Source == "config":
+			pid := profileID(id, "Default")
+			byID[pid] = Profile{ID: pid, BrowserID: id, Dir: "Default", Connected: true, Renders: "when_visible"}
 		}
 	}
 	defaultID := b.defaultProfile
 	b.mu.Unlock()
-	installs = append(installs, DiscoveredBrowser{ID: SandboxProfile})
+	byID[SandboxProfile] = Profile{ID: SandboxProfile, BrowserID: SandboxProfile, Dir: "Default", Name: "lrmcp sandbox", Connected: true, Renders: "always"}
 	scope := scopeFrom(ctx)
-	var out []Profile
-	for _, d := range installs {
-		for _, p := range readProfiles(d) {
-			if scope != nil && !scope.allows(p.ID) {
-				continue
-			}
-			p.Default = p.ID == defaultID
-			out = append(out, p)
+	out := make([]Profile, 0, len(byID))
+	for _, p := range byID {
+		if scope != nil && !scope.allows(p.ID) {
+			continue
 		}
+		p.Default = p.ID == defaultID
+		out = append(out, p)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
@@ -106,8 +107,8 @@ func (b *Bridge) Profiles(ctx context.Context) []Profile {
 
 // ResolveProfile turns a caller reference into exactly one profile. An empty
 // reference means the owner's configured default (the sandbox for scoped remote
-// callers); a lone profile is its own default. Anything else is an error that
-// lists the choices: picking "the first browser found" would act as the wrong identity.
+// callers); a lone connected profile is its own default. Anything else is an error
+// that lists the choices: picking "the first browser found" would act as the wrong identity.
 func (b *Bridge) ResolveProfile(ctx context.Context, ref string) (Profile, error) {
 	ref = strings.TrimSpace(ref)
 	scope := scopeFrom(ctx)
@@ -122,16 +123,16 @@ func (b *Bridge) ResolveProfile(ctx context.Context, ref string) (Profile, error
 	}
 	all := b.Profiles(ctx)
 	if ref == "" {
-		var owned []Profile
+		var connected []Profile
 		for _, p := range all {
-			if p.ID != SandboxProfile {
-				owned = append(owned, p)
+			if p.ID != SandboxProfile && p.Connected {
+				connected = append(connected, p)
 			}
 		}
-		if len(owned) == 1 {
-			return owned[0], nil
+		if len(connected) == 1 {
+			return connected[0], nil
 		}
-		return Profile{}, fmt.Errorf("no default browser profile: pass { profile } or set browser.default_profile in config; available: %s", profileChoices(all))
+		return Profile{}, fmt.Errorf("no default browser profile: pass { profile } or set browser.default_profile in config; connected: %s", profileChoices(connected))
 	}
 	var matches []Profile
 	for _, p := range all {
@@ -151,7 +152,7 @@ func (b *Bridge) ResolveProfile(ctx context.Context, ref string) (Profile, error
 	if scope != nil {
 		return Profile{}, fmt.Errorf("browser profile %q is not granted to this caller; available: %s", ref, profileChoices(all))
 	}
-	return Profile{}, fmt.Errorf("browser profile %q not found (is its browser running with remote debugging?); available: %s", ref, profileChoices(all))
+	return Profile{}, fmt.Errorf("browser profile %q not found; available: %s", ref, profileChoices(all))
 }
 
 func profileChoices(profiles []Profile) string {
@@ -169,263 +170,23 @@ func profileChoices(profiles []Profile) string {
 	return strings.Join(parts, ", ")
 }
 
-// contextProfile maps a target's browserContextId back to its profile, using what
-// opening tabs has taught this connection.
-func (b *Bridge) contextProfileLocked(browserID, contextID string) string {
-	if browserID == SandboxProfile {
-		return SandboxProfile
-	}
-	entry := b.cdpConns[browserID]
-	if entry == nil || contextID == "" {
-		return ""
-	}
-	for dir, id := range entry.contexts {
-		if id == contextID {
-			return profileID(browserID, dir)
-		}
-	}
-	return ""
-}
-
-// A browserContextId cannot be turned into a profile through CDP:
-// Target.getBrowserContexts lists none of the owner's profiles, and createTarget only
-// reaches the default context. So the mapping is only ever learned from exact
-// evidence: chrome://version in a hidden target names the default context's profile
-// on connect, and a tab launched into a named profile names its context. Context ids
-// live as long as the browser process, so what was learned is kept per browser run
-// (the DevToolsActivePort fingerprint) and survives lrmcp restarts.
-
-func (b *Bridge) learnContext(browserID, dir, contextID string) {
-	if contextID == "" || browserID == SandboxProfile {
-		return
+// profileClient is the connection that drives one profile: its extension for an
+// owner profile, the port for the sandbox and a configured endpoint.
+func (b *Bridge) profileClient(ctx context.Context, p Profile) (*cdpClient, error) {
+	if p.ID == SandboxProfile {
+		return b.resolveClient(ctx, SandboxProfile, false)
 	}
 	b.mu.Lock()
-	entry := b.cdpConns[browserID]
-	if entry == nil || entry.contexts[dir] == contextID {
-		b.mu.Unlock()
-		return
-	}
-	if entry.contexts == nil {
-		entry.contexts = map[string]string{}
-	}
-	for known, id := range entry.contexts {
-		if id == contextID {
-			delete(entry.contexts, known) // one context is one profile
-		}
-	}
-	entry.contexts[dir] = contextID
-	runs := map[string]browserRun{}
-	for id, e := range b.cdpConns {
-		if id != SandboxProfile && len(e.contexts) > 0 {
-			runs[id] = browserRun{Fingerprint: e.discovered.Fingerprint, Contexts: maps.Clone(e.contexts)}
-		}
-	}
+	entry := b.cdpConns[p.ID]
+	configured := b.cdpConns[p.BrowserID] != nil && b.cdpConns[p.BrowserID].discovered.Source == "config"
 	b.mu.Unlock()
-	b.saveContexts(runs)
-}
-
-// browserRun is what one browser process taught: profile dir -> browserContextId.
-type browserRun struct {
-	Fingerprint string            `json:"fingerprint"`
-	Contexts    map[string]string `json:"contexts"`
-}
-
-func (b *Bridge) contextsFile() string {
-	if b.stateDir == "" {
-		return ""
+	if configured {
+		return b.resolveClient(ctx, p.BrowserID, false)
 	}
-	return filepath.Join(b.stateDir, "browser-contexts.json")
-}
-
-func (b *Bridge) saveContexts(runs map[string]browserRun) {
-	path := b.contextsFile()
-	if path == "" {
-		return
+	if entry != nil && entry.client != nil && entry.client.Alive() {
+		return entry.client, nil
 	}
-	b.contextsMu.Lock()
-	defer b.contextsMu.Unlock()
-	data, err := json.MarshalIndent(runs, "", "  ")
-	if err != nil {
-		return
-	}
-	tmp := path + ".tmp"
-	if os.WriteFile(tmp, data, 0o600) == nil {
-		_ = os.Rename(tmp, path)
-	}
-}
-
-// savedContextsLocked returns what an earlier lrmcp learned about this same browser run.
-func (b *Bridge) savedContextsLocked(d DiscoveredBrowser) map[string]string {
-	path := b.contextsFile()
-	if path == "" || d.ID == SandboxProfile {
-		return nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	var runs map[string]browserRun
-	if json.Unmarshal(data, &runs) != nil {
-		return nil
-	}
-	if run, ok := runs[d.ID]; ok && run.Fingerprint == d.Fingerprint {
-		return run.Contexts
-	}
-	return nil
-}
-
-// identifyDefaultContext reads which profile the default context is from
-// chrome://version, opened as a hidden target that never enters the tab strip.
-func (b *Bridge) identifyDefaultContext(ctx context.Context, cl *cdpClient, d DiscoveredBrowser) error {
-	var contexts struct {
-		DefaultBrowserContextID string `json:"defaultBrowserContextId"`
-	}
-	if err := cl.Send(ctx, "", "Target.getBrowserContexts", nil, &contexts); err != nil {
-		return err
-	}
-	b.mu.Lock()
-	known := b.contextProfileLocked(d.ID, contexts.DefaultBrowserContextID) != ""
-	b.mu.Unlock()
-	if known || contexts.DefaultBrowserContextID == "" {
-		return nil
-	}
-	var created struct {
-		TargetID string `json:"targetId"`
-	}
-	if err := cl.Send(ctx, "", "Target.createTarget", map[string]any{"url": "chrome://version/", "hidden": true}, &created); err != nil {
-		return err
-	}
-	defer func() {
-		_ = cl.Send(context.WithoutCancel(ctx), "", "Target.closeTarget", map[string]any{"targetId": created.TargetID}, nil)
-	}()
-	var attached struct {
-		SessionID string `json:"sessionId"`
-	}
-	if err := cl.Send(ctx, "", "Target.attachToTarget", map[string]any{"targetId": created.TargetID, "flatten": true}, &attached); err != nil {
-		return err
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		var res struct {
-			Result struct {
-				Value string `json:"value"`
-			} `json:"result"`
-		}
-		err := cl.Send(ctx, attached.SessionID, "Runtime.evaluate", map[string]any{
-			"expression": "document.getElementById('profile_path')?.textContent || ''", "returnByValue": true,
-		}, &res)
-		if err == nil && res.Result.Value != "" {
-			dir, ok := profileDirOf(res.Result.Value, d.UserDataDir)
-			if !ok {
-				return fmt.Errorf("%s default context is %q, outside %q", d.Label, res.Result.Value, d.UserDataDir)
-			}
-			b.learnContext(d.ID, dir, contexts.DefaultBrowserContextID)
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("%s did not show its profile path in chrome://version", d.Label)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(40 * time.Millisecond):
-		}
-	}
-}
-
-// profileDirOf splits a profile path into its directory name, checking it lies
-// directly inside userDataDir (when known). Paths come from the browser's own
-// platform, so both separators are accepted and Windows-style case is ignored.
-func profileDirOf(profilePath, userDataDir string) (string, bool) {
-	clean := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(profilePath), `\`, "/"), "/")
-	i := strings.LastIndex(clean, "/")
-	if i < 0 {
-		return "", false
-	}
-	parent, dir := clean[:i], clean[i+1:]
-	if dir == "" {
-		return "", false
-	}
-	if userDataDir != "" && !strings.EqualFold(parent, strings.TrimRight(strings.ReplaceAll(userDataDir, `\`, "/"), "/")) {
-		return "", false
-	}
-	return dir, true
-}
-
-// profileContext returns the profile's browserContextId when known and the
-// browser's default context, which is the only one Target.createTarget can open in.
-func (b *Bridge) profileContext(ctx context.Context, cl *cdpClient, p Profile) (known, defaultCtx string, err error) {
-	var res struct {
-		DefaultBrowserContextID string `json:"defaultBrowserContextId"`
-	}
-	if err := cl.Send(ctx, "", "Target.getBrowserContexts", nil, &res); err != nil {
-		return "", "", err
-	}
-	b.mu.Lock()
-	if entry := b.cdpConns[p.BrowserID]; entry != nil {
-		known = entry.contexts[p.Dir]
-	}
-	b.mu.Unlock()
-	return known, res.DefaultBrowserContextID, nil
-}
-
-// launchInProfile asks the running browser, through its own executable, to open a
-// tab in one profile; the browser forwards the request to its live process. The
-// new tab is found by a unique loopback URL, which also teaches the profile's context.
-func (b *Bridge) launchInProfile(ctx context.Context, cl *cdpClient, p Profile) (targetID string, err error) {
-	b.mu.Lock()
-	entry := b.cdpConns[p.BrowserID]
-	var d DiscoveredBrowser
-	if entry != nil {
-		d = entry.discovered
-	}
-	b.mu.Unlock()
-	exe := firstExecutable(d.Executables)
-	if exe == "" {
-		return "", fmt.Errorf("cannot open a tab in %s: no %s executable found", p.ID, d.Label)
-	}
-	probe, err := b.probeURL()
-	if err != nil {
-		return "", err
-	}
-	nonce := fmt.Sprintf("%s-%d", b.prefix, b.sequence.Add(1))
-	target := probe + "?n=" + nonce
-	args := []string{"--profile-directory=" + p.Dir}
-	if d.UserDataDir != "" {
-		args = append(args, "--user-data-dir="+d.UserDataDir)
-	}
-	cmd := exec.Command(exe, append(args, target)...)
-	if err := cmd.Start(); err != nil {
-		return "", fmt.Errorf("open a tab in %s: %w", p.ID, err)
-	}
-	go func() { _ = cmd.Wait() }()
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		var res struct {
-			TargetInfos []struct {
-				TargetID         string `json:"targetId"`
-				URL              string `json:"url"`
-				BrowserContextID string `json:"browserContextId"`
-			} `json:"targetInfos"`
-		}
-		if err := cl.Send(ctx, "", "Target.getTargets", nil, &res); err != nil {
-			return "", err
-		}
-		for _, info := range res.TargetInfos {
-			if strings.Contains(info.URL, nonce) {
-				b.learnContext(p.BrowserID, p.Dir, info.BrowserContextID)
-				return info.TargetID, nil
-			}
-		}
-		if time.Now().After(deadline) {
-			return "", fmt.Errorf("%s did not open a tab in %s within 15s", d.Label, p.ID)
-		}
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-time.After(40 * time.Millisecond):
-		}
-	}
+	return nil, fmt.Errorf("browser profile %s is not connected: open it with the lrmcp extension installed and enabled (run lrmcp setup browser, then load the extension there); right after lrmcp starts, a profile's extension reconnects within 30s", p.ID)
 }
 
 func firstExecutable(candidates []string) string {
@@ -441,28 +202,6 @@ func firstExecutable(candidates []string) string {
 		}
 	}
 	return ""
-}
-
-// probeURL serves the blank page a launched tab first loads, so the tab can be told
-// apart from every other tab before it navigates to the caller's URL.
-func (b *Bridge) probeURL() (string, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.probe != "" {
-		return b.probe, nil
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", fmt.Errorf("start profile probe: %w", err)
-	}
-	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte("<!doctype html><title>lrmcp</title>"))
-	})}
-	go func() { _ = server.Serve(listener) }()
-	b.probeServer = server
-	b.probe = "http://" + listener.Addr().String() + "/"
-	return b.probe, nil
 }
 
 // Scope bounds a caller to named profiles. Remote callers always carry one; the

@@ -22,6 +22,9 @@ type connectionMessage struct {
 	Peer     Peer   `json:"peer,omitempty"`
 	BridgeID string `json:"bridge_id,omitempty"`
 	Error    string `json:"error,omitempty"`
+	// Version names lrmcp's version when the extension is another one, so the
+	// extension can reload into the files lrmcp setup browser wrote.
+	Version string `json:"version,omitempty"`
 }
 
 func (b *Bridge) socketHandshake(_ *websocket.Config, request *http.Request) error {
@@ -68,7 +71,7 @@ func (b *Bridge) connect(socket *websocket.Conn) {
 	}
 	peer := hello.Peer
 	if peer.ExtensionVersion != ExtensionVersion {
-		_ = sendConnection(socket, connectionMessage{Type: "error", Error: "browser extension version does not match lrmcp; run lrmcp setup browser and reload the extension"})
+		_ = sendConnection(socket, connectionMessage{Type: "error", Error: "browser extension version does not match lrmcp; run lrmcp setup browser and reload the extension", Version: ExtensionVersion})
 		return
 	}
 	if strings.TrimSpace(peer.InstanceID) == "" || len(peer.InstanceID) > 128 || strings.TrimSpace(peer.BootID) == "" || len(peer.BootID) > 128 || len(peer.Label) > 256 || len(peer.Browser) > 1024 {

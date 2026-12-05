@@ -29,8 +29,8 @@
 | --- | --- | --- |
 | **工具门面** | 25–40 个零散工具，Schema 臃肿、单步串行往返 | **3 个正交原语**（`run`、`wait`、`session`）+ 自带独立 Git 历史的可复用 `workflows/` 工作流 |
 | **并发与状态** | 每步来回刷大模型，中间数据撑爆上下文 | **按会话常驻的并发 JS 引擎**（`Promise.allSettled`、AST 跨轮持久化、裸表达式回显）——内存内过滤，只吐精炼结果 |
-| **浏览器与 DevTools** | 每端独立 `npx`/Node 进程，换端反复弹窗；扩展 `chrome.debugger` 弹横幅冲突 | **全机唯一浏览器根级 CDP 长连接**（`DevToolsActivePort`）：点一次允许，全端共享免打扰。完整 DevTools + **进程级 `Tracing.start`** + 内核 Performance API + 缩放感知元素截图 + **AX 增量 Diff（体积 -77.8%）** |
-| **配套浏览器扩展** | 沉重的 `debugger` 调度器 | 轻量扩展负责 Web Bridge、当前网站接入和原生 `tabGroups` |
+| **浏览器与 DevTools** | 每端独立 `npx`/Node 进程，换端反复弹窗 | **扩展就是每个浏览器身份的 CDP 端点**：安装时同意一次，此后永不弹“允许”，后台开页不抢焦点，只够得着本身份的标签，全端共享。完整 DevTools + 单标签 `Tracing` + 内核 Performance API + 缩放感知元素截图 + **AX 增量 Diff（体积 -77.8%）**；远程调试端口只用于堆快照、整浏览器追踪和无头沙盒 |
+| **配套浏览器扩展** | 沉重的 `debugger` 调度器 | 每个身份一个扩展：CDP 端点、Web Bridge、当前网站接入、原生 `tabGroups` |
 | **跨域协同与云端** | 仅限本地浏览器，各工具割裂 | 原生 `proc`（pipe/PTY）、SHA-256 原子文本与二进制 `fs`、`img`、Rust Windows WGC/UIA 桌面控制，以及可独立启停并配置调用方的 **OpenAI 和 Cloudflare 隧道** |
 | **治理与任务总线** | 无跨端任务审计、轮询脚本泛滥、常留僵尸页 | 嵌入式 **SQLite WAL + FTS5 审计与跨端任务信道**（`session` 委派回执 + 零轮询 `wait`）、本机 `/ui` 活动台、`session(done)` 自动回收临时页、**零外部遥测** |
 
@@ -38,7 +38,7 @@
 
 ## 大一统架构
 
-全机共用一个用户会话守护进程，托管本机接口（`127.0.0.1:9317`）、浏览器级 CDP 连接（Edge/Chrome `DevToolsActivePort`）、扩展回环桥（`127.0.0.1:9315`）和远程通道。Cloudflare 的回环源站默认是 `127.0.0.1:9316`。关闭 IDE 后，守护进程和浏览器会话继续运行。
+全机共用一个用户会话守护进程，托管本机接口（`127.0.0.1:9317`）、扩展回环桥（`127.0.0.1:9315`，每个浏览器身份里的扩展连到这里，把本身份以 CDP 提供出来）、只在浏览器根级才能做的事所用的远程调试端口，以及远程通道。Cloudflare 的回环源站默认是 `127.0.0.1:9316`。关闭 IDE 后，守护进程和浏览器会话继续运行。
 
 ```mermaid
 flowchart TB
@@ -59,20 +59,20 @@ flowchart TB
             VM --> CDP
             VM -. 审计流 .-> GOV
         end
-        Ext["浏览器扩展<br/>Web Bridge (:9315) · 当前网站接入 · 标签组"]
+        Ext["浏览器扩展（每个身份一个）<br/>CDP 端点 · Web Bridge (:9315) · 当前网站接入 · 标签组"]
         Daemon <-->|":9315 本机回环 WS+HTTP"| Ext
     end
 
     subgraph World["③ 对称的能力世界（通用探索 → 编译沉淀 → 全端复用）"]
         OS["本机操作系统<br/>proc · fs · desktop (Rust UIA) · img"]
-        Browser["Chromium 浏览器配置<br/>直连浏览器进程级 CDP"]
+        Browser["Chromium 浏览器身份<br/>经各自扩展的 CDP"]
     end
 
     Local --> MCP
     Cloud --> MCP
     Scoped --> MCP
     VM -->|"原生 Go + 内嵌 Rust UIA"| OS
-    CDP ==>|"直连浏览器根级 CDP WS（点一次允许全端复用）"| Browser
+    CDP ==>|"经扩展的 CDP（不弹窗）"| Browser
     Browser -. "Web Bridge（网页调本机 / 跨站互调）" .-> Ext
 ```
 
@@ -129,13 +129,15 @@ const [snap, css, reqs] = await Promise.all([
   - `fs.write(path, contentOrBytesOrShot, { mode?: "create"|"replace"|"overwrite", expected_sha256?, create_parents? }?)`（直接接收 `string`、`Uint8Array`、`ArrayBuffer`、`{ base64 }` 或 `tab.screenshot()` 返回值）
   - `fs.patch(path, [{ before?, old, new, after? }], expected_sha256)`
   - `fs.search(path, query, { regex?, case_sensitive?, include_hidden?, max_results? }?)`
-- **`browser` 与 `TabHandle`** — 原生浏览器根级 CDP（自动发现 Edge/Chrome `DevToolsActivePort`）：
-  - `browser.status()` · `browser.profiles()` · `browser.use(profile)` · `browser.connect(browser_id?)` · `browser.tabs(browser_id? | { browser_id?, include_workers? }?)`
-  - `browser.open(url, { profile?, active?, session_name? }?)` 在唯一确定的**浏览器身份**里开页（`edge/Default`、`chrome/Profile 6` 或身份名）：先看参数，再看 `browser.use`，再看配置里的 `browser.default_profile`，只有一个身份时就用它；有多个又没设默认会直接报错并列出可选项，绝不猜。返回的标签带 `.profile` 和 `.visible`。
+- **`browser` 与 `TabHandle`** — 经每个浏览器身份里的 lrmcp 扩展（`chrome.debugger`）走 CDP：
+  - `browser.status()` · `browser.profiles()` · `browser.use(profile)` · `browser.connect(browser_id?)` · `browser.tabs(profile? | { profile?, include_workers? }?)`
+  - **浏览器身份**（`edge/Default`、`chrome/Profile 6`）就是一份独立的登录与资料，它的扩展就是它的连接：扩展连上了，这个身份才可用，列出来的也只有它自己的标签。扩展是哪个身份靠证据而不是猜：lrmcp 给它一个随机串，扩展写进自己的存储，哪个身份目录的存储日志里出现这个串，它就是哪个身份。
+  - `browser.open(url, { profile?, active?, session_name? }?)` 在唯一确定的身份里开页：先看参数，再看 `browser.use`，再看配置里的 `browser.default_profile`，只有一个已连上的身份时就用它；有多个又没设默认会直接报错并列出可选项，绝不猜。除非 `active: true`，新页都在后台打开、不抢焦点。返回的标签带 `.profile` 和 `.visible`。
+  - lrmcp 在某个标签里干活时，浏览器会显示“已开始调试此浏览器”；标签空闲 15 秒就自动断开（已采集的网络、控制台记录保留），提示条随之自己消失。
   - `profile: "sandbox"` 是 lrmcp 自管的无头浏览器，资料目录独立且是空的：页面始终出帧（WebGL、动画、游戏都能试玩），也碰不到你的任何登录。远程调用方默认只有沙盒，要操作你已登录的身份得在 Studio 里单独授权。
-  - 每个标签页属于哪个身份，靠浏览器上下文精确对应：连上浏览器时用一个不进标签栏的隐藏页读 `chrome://version`，认出默认身份；其余身份在第一次在里面开页时认出。对应关系按浏览器进程存在配置目录的 `browser-contexts.json`，lrmcp 重启不丢。还没认出的身份，它已有的标签页不会给远程调用方看。
+  - 远程调试端口（`DevToolsActivePort`，浏览器 id 为 `edge`/`chrome`）只用于 `chrome.debugger` 做不到的事：`tab.heapSnapshot()`、整浏览器追踪和浏览器根级原始 CDP，这些每次浏览器运行可能要你点一次允许。
   - `browser.tab(id)` · `browser.cdp(method, params?, browser_id?)` · `browser.cleanup()`
-  - `browser.traceStart({ browser_id?, tab_id?, reload?, ignore_cache?, categories? }?)` · `browser.traceStop(file_path?, browser_id?)`（`IO.read` 无损落盘原始轨迹 + 直接读取浏览器内核 Web Performance API：`ttfb_ms`、`fcp_ms`、`lcp_ms`、`dcl_ms`、`load_ms`、`cls`）
+  - `browser.traceStart({ browser_id?, tab_id?, reload?, ignore_cache?, categories? }?)` · `browser.traceStop(file_path?, browser_id?)`（给了你身份里的标签就经扩展追踪这个标签；不给标签则传浏览器 id，经端口做整浏览器追踪。`IO.read` 无损落盘原始轨迹 + 直接读取浏览器内核 Web Performance API：`ttfb_ms`、`fcp_ms`、`lcp_ms`、`dcl_ms`、`load_ms`、`cls`）
   - `tab.goto(url)` · `reload()` · `back()` · `forward()` · `close()` · `markHandoff()`
   - `tab.snapshot({ diff?: true, max_elements?, max_text? }?)` · `tab.screenshot({ full_page?, locator?, padding?, scale?, clip_x?, clip_y?, clip_width?, clip_height? }?)` · `tab.eval(jsOrFn, ...args)` · `tab.cdp(method, params?)`
   - 带自动等待的语义定位器：`tab.getByRole(role, nameOrOpts?)` · `getByText` · `getByLabel` · `getByPlaceholder` · `locator(css)` → `.click()` / `.doubleClick()` / `.hover()` / `.fill(t)` / `.type(t)` / `.press(k)` / `.select(o)` / `.check(b)` / `.uploadFiles(paths)` / `.screenshot({ padding?, scale? }?)` / `.waitFor({ timeout_ms? })` / `.nth(i)`
@@ -159,15 +161,15 @@ const [snap, css, reqs] = await Promise.all([
 # 1. 初始化本机面（127.0.0.1:9317），让所有客户端共享同一常驻守护进程
 ./lrmcp.exe setup local
 
-# 2. 初始化瘦身扩展桥（127.0.0.1:9315），用于 Web Bridge、L 面板与标签分组
+# 2. 写出浏览器扩展（127.0.0.1:9315）：每个身份的 CDP 端点、Web Bridge、L 面板与标签分组
 ./lrmcp.exe setup browser
 ```
 
-### 2. 开启浏览器原生远程调试（每个浏览器只需一次）
+### 2. 在每个要交给 lrmcp 的浏览器身份里加载扩展
 
-- 打开 `edge://inspect`（Edge）或 `chrome://inspect/#remote-debugging`（Chrome）打开 **远程调试** 开关。
-- 在 `edge://extensions` / `chrome://extensions` 开启开发者模式，加载解压出来的 `browser-extension` 目录（无需 `"debugger"` 权限）。
-- 首次发起 CDP 连接时，在浏览器弹出的原生确认框点一次 **允许**。只要浏览器与守护进程未重启，此后所有本地与云端客户端均复用这一根长连接，不再反复弹窗。
+- 在这个身份里打开 `edge://extensions` / `chrome://extensions`，开启开发者模式，**加载解压缩的扩展**，选 `browser-extension` 目录。扩展申请的 `"debugger"` 权限就是你的一次性同意，此后这个身份随时可用、不再弹窗。
+- 以后升级什么都不用做：`lrmcp setup browser` 会改写文件，旧版扩展发现版本不符会自己重新加载。
+- 可选：只有需要堆快照、整浏览器追踪或浏览器根级原始 CDP 时，才去 `edge://inspect` / `chrome://inspect/#remote-debugging` 打开 **远程调试**；这些操作每次浏览器运行要点一次允许。
 
 ### 3. 接入任意本地 MCP 客户端
 
@@ -261,8 +263,8 @@ const [snap, css, reqs] = await Promise.all([
 
 | 平台 | 进程、文件、图片 | 浏览器原生 CDP + DevTools | 桌面 UIA 控制 |
 | --- | --- | --- | --- |
-| **Windows amd64** | 完整支持 | Chromium 120+（`DevToolsActivePort`）+ 瘦身扩展 | 内嵌 Rust WGC + UIA |
-| **Linux amd64 / arm64** | 完整支持 | Chromium 120+（`DevToolsActivePort`）+ 瘦身扩展 | 明确返回平台不可用 |
+| **Windows amd64** | 完整支持 | Chromium 125+，经扩展（`DevToolsActivePort` 可选） | 内嵌 Rust WGC + UIA |
+| **Linux amd64 / arm64** | 完整支持 | Chromium 125+，经扩展（`DevToolsActivePort` 可选） | 明确返回平台不可用 |
 
 <details>
 <summary><strong>从源码构建与测试（Go 1.27 · Node.js 24 · Rust 1.96）</strong></summary>

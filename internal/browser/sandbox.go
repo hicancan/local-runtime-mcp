@@ -34,7 +34,7 @@ func (b *Bridge) ensureSandbox(ctx context.Context) error {
 		}
 	}
 	exe := ""
-	for _, cand := range defaultActivePortCandidates() {
+	for _, cand := range knownInstalls() {
 		if cand.id == "edge" || cand.id == "chrome" || cand.id == "chromium" {
 			if exe = firstExecutable(cand.executables); exe != "" {
 				break
