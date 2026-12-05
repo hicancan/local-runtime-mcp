@@ -20,6 +20,10 @@ type CallMeta struct {
 	ClientName string
 	ReadOnly   bool
 	Policy     ToolPolicy
+	// Remote marks calls from a public or provider wire; their browser access is
+	// limited to the sandbox plus the Browser profiles granted to the caller.
+	Remote  bool
+	Browser []string
 }
 
 type metaKey struct{}

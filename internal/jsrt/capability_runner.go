@@ -123,10 +123,12 @@ func (e *Engine) RunCapability(ctx context.Context, req capability.RunRequest) (
 		title = req.Name
 	}
 	cell := newCellRun(e.ctx, RunOptions{
-		SessionID: req.SessionID,
-		Title:     title,
-		DoneTitle: title,
-		ReadOnly:  req.ReadOnly,
+		SessionID:       req.SessionID,
+		Title:           title,
+		DoneTitle:       title,
+		ReadOnly:        req.ReadOnly,
+		RemoteBrowser:   req.RemoteBrowser,
+		BrowserProfiles: req.BrowserProfiles,
 	})
 	capSessionID := "cap:" + cell.id
 	policy := newScopePolicy(req)

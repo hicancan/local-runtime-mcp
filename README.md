@@ -130,8 +130,9 @@ All SDK options use strict `snake_case` with `DisallowUnknownFields` — mismatc
   - `fs.patch(path, [{ before?, old, new, after? }], expected_sha256)`
   - `fs.search(path, query, { regex?, case_sensitive?, include_hidden?, max_results? }?)`
 - **`browser` & `TabHandle`** — Native browser-level CDP (auto-discovers Edge/Chrome `DevToolsActivePort`):
-  - `browser.status()` · `browser.connect(browser_id?)` · `browser.tabs(browser_id? | { browser_id?, include_workers? }?)`
-  - `browser.open(url, { browser_id?, active?, session_name? }?)` (creates `about:blank` → attaches & enables domains → `Page.navigate` → awaits load)
+  - `browser.status()` · `browser.profiles()` · `browser.use(profile)` · `browser.connect(browser_id?)` · `browser.tabs(browser_id? | { browser_id?, include_workers? }?)`
+  - `browser.open(url, { profile?, active?, session_name? }?)` opens in exactly one **profile** (`edge/Default`, `chrome/Profile 6`, or a profile name): the option, else `browser.use`, else `browser.default_profile` in config, else the only profile. Several profiles and no default is an error listing them, never a guess. Returns a tab with `.profile` and `.visible`.
+  - `profile: "sandbox"` is an lrmcp-owned headless browser with its own empty profile: pages always render (WebGL, animation, games), and it never sees your logins. Remote callers get only the sandbox until you grant a profile in Studio.
   - `browser.tab(id)` · `browser.cdp(method, params?, browser_id?)` · `browser.cleanup()`
   - `browser.traceStart({ browser_id?, tab_id?, reload?, ignore_cache?, categories? }?)` · `browser.traceStop(file_path?, browser_id?)` (streams lossless raw trace via `IO.read` + reads exact kernel Web Performance API metrics: `ttfb_ms`, `fcp_ms`, `lcp_ms`, `dcl_ms`, `load_ms`, `cls`)
   - `tab.goto(url)` · `reload()` · `back()` · `forward()` · `close()` · `markHandoff()`

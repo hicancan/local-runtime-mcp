@@ -23,12 +23,15 @@ type DiscoveredBrowser struct {
 	HTTPURL     string
 	Fingerprint string
 	Source      string
+	UserDataDir string   // owner of DevToolsActivePort and Local State; empty for configured endpoints
+	Executables []string // absolute paths, or bare names resolved on PATH
 }
 
 type activePortCandidate struct {
-	id    string
-	label string
-	path  string
+	id          string
+	label       string
+	path        string
+	executables []string
 }
 
 func defaultActivePortCandidates() []activePortCandidate {
@@ -38,13 +41,23 @@ func defaultActivePortCandidates() []activePortCandidate {
 		if local == "" {
 			return nil
 		}
+		programs := []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)"), local}
+		exes := func(rel ...string) []string {
+			var out []string
+			for _, root := range programs {
+				if root != "" {
+					out = append(out, filepath.Join(append([]string{root}, rel...)...))
+				}
+			}
+			return out
+		}
 		return []activePortCandidate{
-			{id: "edge", label: "Microsoft Edge", path: filepath.Join(local, "Microsoft", "Edge", "User Data", "DevToolsActivePort")},
-			{id: "chrome", label: "Google Chrome", path: filepath.Join(local, "Google", "Chrome", "User Data", "DevToolsActivePort")},
-			{id: "edge-beta", label: "Microsoft Edge Beta", path: filepath.Join(local, "Microsoft", "Edge Beta", "User Data", "DevToolsActivePort")},
-			{id: "edge-dev", label: "Microsoft Edge Dev", path: filepath.Join(local, "Microsoft", "Edge Dev", "User Data", "DevToolsActivePort")},
-			{id: "chrome-canary", label: "Google Chrome Canary", path: filepath.Join(local, "Google", "Chrome SxS", "User Data", "DevToolsActivePort")},
-			{id: "brave", label: "Brave", path: filepath.Join(local, "BraveSoftware", "Brave-Browser", "User Data", "DevToolsActivePort")},
+			{id: "edge", label: "Microsoft Edge", path: filepath.Join(local, "Microsoft", "Edge", "User Data", "DevToolsActivePort"), executables: exes("Microsoft", "Edge", "Application", "msedge.exe")},
+			{id: "chrome", label: "Google Chrome", path: filepath.Join(local, "Google", "Chrome", "User Data", "DevToolsActivePort"), executables: exes("Google", "Chrome", "Application", "chrome.exe")},
+			{id: "edge-beta", label: "Microsoft Edge Beta", path: filepath.Join(local, "Microsoft", "Edge Beta", "User Data", "DevToolsActivePort"), executables: exes("Microsoft", "Edge Beta", "Application", "msedge.exe")},
+			{id: "edge-dev", label: "Microsoft Edge Dev", path: filepath.Join(local, "Microsoft", "Edge Dev", "User Data", "DevToolsActivePort"), executables: exes("Microsoft", "Edge Dev", "Application", "msedge.exe")},
+			{id: "chrome-canary", label: "Google Chrome Canary", path: filepath.Join(local, "Google", "Chrome SxS", "User Data", "DevToolsActivePort"), executables: exes("Google", "Chrome SxS", "Application", "chrome.exe")},
+			{id: "brave", label: "Brave", path: filepath.Join(local, "BraveSoftware", "Brave-Browser", "User Data", "DevToolsActivePort"), executables: exes("BraveSoftware", "Brave-Browser", "Application", "brave.exe")},
 		}
 	case "darwin":
 		home, _ := os.UserHomeDir()
@@ -53,10 +66,10 @@ func defaultActivePortCandidates() []activePortCandidate {
 		}
 		base := filepath.Join(home, "Library", "Application Support")
 		return []activePortCandidate{
-			{id: "chrome", label: "Google Chrome", path: filepath.Join(base, "Google", "Chrome", "DevToolsActivePort")},
-			{id: "edge", label: "Microsoft Edge", path: filepath.Join(base, "Microsoft Edge", "DevToolsActivePort")},
-			{id: "chrome-canary", label: "Google Chrome Canary", path: filepath.Join(base, "Google", "Chrome Canary", "DevToolsActivePort")},
-			{id: "brave", label: "Brave", path: filepath.Join(base, "BraveSoftware", "Brave-Browser", "DevToolsActivePort")},
+			{id: "chrome", label: "Google Chrome", path: filepath.Join(base, "Google", "Chrome", "DevToolsActivePort"), executables: []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}},
+			{id: "edge", label: "Microsoft Edge", path: filepath.Join(base, "Microsoft Edge", "DevToolsActivePort"), executables: []string{"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"}},
+			{id: "chrome-canary", label: "Google Chrome Canary", path: filepath.Join(base, "Google", "Chrome Canary", "DevToolsActivePort"), executables: []string{"/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary"}},
+			{id: "brave", label: "Brave", path: filepath.Join(base, "BraveSoftware", "Brave-Browser", "DevToolsActivePort"), executables: []string{"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"}},
 		}
 	default:
 		home, _ := os.UserHomeDir()
@@ -65,10 +78,10 @@ func defaultActivePortCandidates() []activePortCandidate {
 		}
 		base := filepath.Join(home, ".config")
 		return []activePortCandidate{
-			{id: "chrome", label: "Google Chrome", path: filepath.Join(base, "google-chrome", "DevToolsActivePort")},
-			{id: "chromium", label: "Chromium", path: filepath.Join(base, "chromium", "DevToolsActivePort")},
-			{id: "edge", label: "Microsoft Edge", path: filepath.Join(base, "microsoft-edge", "DevToolsActivePort")},
-			{id: "brave", label: "Brave", path: filepath.Join(base, "BraveSoftware", "Brave-Browser", "DevToolsActivePort")},
+			{id: "chrome", label: "Google Chrome", path: filepath.Join(base, "google-chrome", "DevToolsActivePort"), executables: []string{"google-chrome", "google-chrome-stable"}},
+			{id: "chromium", label: "Chromium", path: filepath.Join(base, "chromium", "DevToolsActivePort"), executables: []string{"chromium", "chromium-browser"}},
+			{id: "edge", label: "Microsoft Edge", path: filepath.Join(base, "microsoft-edge", "DevToolsActivePort"), executables: []string{"microsoft-edge", "microsoft-edge-stable"}},
+			{id: "brave", label: "Brave", path: filepath.Join(base, "BraveSoftware", "Brave-Browser", "DevToolsActivePort"), executables: []string{"brave-browser"}},
 		}
 	}
 }
@@ -144,6 +157,8 @@ func DiscoverBrowsers(explicit []string, disableAuto bool) []DiscoveredBrowser {
 			WSURL:       wsURL,
 			Fingerprint: fp,
 			Source:      cand.path,
+			UserDataDir: filepath.Dir(cand.path),
+			Executables: cand.executables,
 		})
 	}
 	return out

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dop251/goja"
@@ -307,6 +308,9 @@ type sessionVM struct {
 	// (Node.js AsyncLocalStorage semantics) so helper functions defined in turn 1
 	// and called in turn 2 always bind to turn 2's live cell context and output.
 	activeCell *cellRun
+
+	// browserProfile is the profile chosen by browser.use for this session.
+	browserProfile atomic.Pointer[browser.Profile]
 
 	ctx    context.Context
 	cancel context.CancelFunc

@@ -54,6 +54,9 @@ type RunRequest struct {
 	SessionID      string
 	YieldMS        int
 	ValidateOutput func(any) (map[string]any, error)
+	// RemoteBrowser limits browser access to the sandbox plus BrowserProfiles.
+	RemoteBrowser   bool
+	BrowserProfiles []string
 }
 
 // RunResult is the structured outcome of running a capability.
@@ -75,16 +78,18 @@ type ScriptRunner interface {
 
 // CallOptions configures one unified capability invocation.
 type CallOptions struct {
-	Name           string
-	Input          map[string]any
-	BrowserID      string
-	TabID          string
-	TargetURL      string
-	SessionID      string
-	YieldMS        int
-	ReadOnly       bool
-	AllowLocalOnly bool
-	Runner         ScriptRunner
+	Name            string
+	Input           map[string]any
+	BrowserID       string
+	TabID           string
+	TargetURL       string
+	SessionID       string
+	YieldMS         int
+	ReadOnly        bool
+	AllowLocalOnly  bool
+	Runner          ScriptRunner
+	RemoteBrowser   bool
+	BrowserProfiles []string
 }
 
 type Annotations struct {
@@ -667,20 +672,22 @@ func (r *Registry) Invoke(ctx context.Context, opts CallOptions) (RunResult, err
 	}
 
 	return runner.RunCapability(ctx, RunRequest{
-		Name:           e.definition.Name,
-		Title:          title,
-		Script:         e.script,
-		Input:          input,
-		Scopes:         append([]string(nil), e.definition.Scopes...),
-		Origins:        append([]string(nil), e.definition.Origins...),
-		Programs:       append([]string(nil), e.definition.Programs...),
-		ReadOnly:       e.definition.Annotations.ReadOnlyHint || opts.ReadOnly,
-		BrowserID:      opts.BrowserID,
-		TabID:          tabID,
-		TargetURL:      opts.TargetURL,
-		SessionID:      opts.SessionID,
-		YieldMS:        opts.YieldMS,
-		ValidateOutput: validateOut,
+		Name:            e.definition.Name,
+		Title:           title,
+		Script:          e.script,
+		Input:           input,
+		Scopes:          append([]string(nil), e.definition.Scopes...),
+		Origins:         append([]string(nil), e.definition.Origins...),
+		Programs:        append([]string(nil), e.definition.Programs...),
+		ReadOnly:        e.definition.Annotations.ReadOnlyHint || opts.ReadOnly,
+		BrowserID:       opts.BrowserID,
+		TabID:           tabID,
+		TargetURL:       opts.TargetURL,
+		SessionID:       opts.SessionID,
+		YieldMS:         opts.YieldMS,
+		ValidateOutput:  validateOut,
+		RemoteBrowser:   opts.RemoteBrowser,
+		BrowserProfiles: opts.BrowserProfiles,
 	})
 }
 

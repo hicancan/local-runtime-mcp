@@ -20,6 +20,9 @@ browser:
   # Optional explicit CDP endpoints (ws://... or http://127.0.0.1:9222):
   # cdp_endpoints: []
   # disable_auto_cdp: false
+  # Profile used when a caller names none, as "<browser_id>/<profile dir>". Required once
+  # several profiles are running; browser.profiles() lists them. "sandbox" is always available.
+  # default_profile: edge/Default
 
 # Local-only control & MCP plane (loopback only, never tunneled, rejects Origin & proxy headers)
 # Serves same-host /mcp (with LocalApps & stdio thin-proxy attach), /admin/*, /ui/*, and /capabilities/*
@@ -85,6 +88,8 @@ grants:
     #   - id: chatgpt
     #     label: ChatGPT
     #     mode: workflows
+    #     # Browser: every caller gets the headless sandbox; list owner profiles it may act as.
+    #     browser_profiles: [edge/Default]
     # bindings:
     #   - id: oauth:chatgpt
     #     kind: oauth

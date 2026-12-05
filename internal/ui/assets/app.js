@@ -137,6 +137,8 @@
       ttl24h: '24 小时',
       ttlRemain: (m) => `剩余 ${m}m`,
       noWorkflowsPicked: '尚未授权任何工作流',
+      browserProfiles: '浏览器身份',
+      browserProfilesHint: '只有无头沙盒；勾选后才能操作你已登录的浏览器身份',
       browsersTitle: '已发现浏览器实例',
       connectBtn: '连接',
       connected: '已连接',
@@ -277,6 +279,8 @@
       ttl24h: '24 hours',
       ttlRemain: (m) => `${m}m left`,
       noWorkflowsPicked: 'No workflows authorized',
+      browserProfiles: 'Browser profiles',
+      browserProfilesHint: 'Headless sandbox only; check a profile to let this caller act as you there',
       browsersTitle: 'Discovered Browser Instances',
       connectBtn: 'Connect',
       connected: 'Connected',
@@ -1230,7 +1234,32 @@
     );
   }
 
-  function renderAccessCard(entry, availWorkflows) {
+  // A remote caller always has the headless sandbox; each owner profile it may act as is granted here.
+  function renderProfilePicker(entry, availProfiles) {
+    const granted = new Set(entry.browser_profiles || []);
+    const ids = [...new Set([...availProfiles.map(p => p.id), ...granted])].sort();
+    const names = new Map(availProfiles.map(p => [p.id, p.name]));
+    const chips = ids.map((id) => {
+      const on = granted.has(id);
+      const name = names.get(id);
+      return el('button', {
+        type: 'button',
+        class: `wf-chip${on ? ' checked' : ''}`,
+        title: id,
+        onClick: () => {
+          const next = new Set(granted);
+          if (on) next.delete(id); else next.add(id);
+          void toggleAccess({ kind: entry.kind, id: entry.id, browser_profiles: [...next] });
+        },
+      }, (on ? '✓ ' : '') + (name && name !== id.split('/').pop() ? `${id} · ${name}` : id));
+    });
+    return el('div', { class: 'card-row', style: 'flex-direction:column;align-items:flex-start;gap:6px' },
+      el('span', { style: 'font-size:12px;color:var(--ink-3)' }, t('browserProfiles')),
+      el('div', { class: 'wf-chips' }, ...chips, granted.size ? null : el('span', { class: 'muted-text' }, t('browserProfilesHint'))),
+    );
+  }
+
+  function renderAccessCard(entry, availWorkflows, availProfiles = []) {
     const isOn = Boolean(entry.enabled);
     const curMode = entry.mode || 'workflows';
     const checkedSet = new Set(entry.workflows || []);
@@ -1314,6 +1343,7 @@
       entry.kind === 'remote' ? renderBindings(entry) : null,
       modeSeg,
       flowPicker,
+      entry.kind === 'remote' ? renderProfilePicker(entry, availProfiles) : null,
       el('div', { class: 'card-row' },
         el('span', { style: 'font-size:12px;color:var(--ink-3)' }, 'TTL'),
         ttlSel,
@@ -1326,6 +1356,7 @@
     const snap = state.access || state.status?.access || { entries: [], available_workflows: [], active_external: 0 };
     const entries = snap.entries || [];
     const avail = snap.available_workflows || [];
+    const profiles = snap.available_profiles || [];
     const activeN = snap.active_external || 0;
 
     col.append(el('div', { class: 'access-toolbar' },
@@ -1339,7 +1370,7 @@
     ));
 
     col.append(entries.length
-      ? el('div', { class: 'access-grid' }, ...entries.map(e => renderAccessCard(e, avail)))
+      ? el('div', { class: 'access-grid' }, ...entries.map(e => renderAccessCard(e, avail, profiles)))
       : el('div', { class: 'card' }, el('p', { class: 'card-desc' }, t('accessEmpty'))));
     return col;
   }

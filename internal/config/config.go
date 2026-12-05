@@ -113,6 +113,9 @@ type RemoteToken struct {
 	ReadOnly  bool     `yaml:"read_only,omitempty" json:"read_only,omitempty"`
 	Tools     []string `yaml:"tools,omitempty" json:"tools,omitempty"`
 	ExpiresAt int64    `yaml:"expires_at,omitempty" json:"expires_at,omitempty"`
+	// BrowserProfiles are the owner's logged-in profiles this caller may drive, as
+	// "<browser_id>/<dir>". The headless sandbox is always available; nothing else is by default.
+	BrowserProfiles []string `yaml:"browser_profiles,omitempty" json:"browser_profiles,omitempty"`
 }
 
 // RemoteGrant restricts one caller. Workflows mode always enforces the allowlist,
@@ -122,6 +125,9 @@ type RemoteGrant struct {
 	ReadOnly  bool     `yaml:"read_only,omitempty" json:"read_only,omitempty"`
 	Tools     []string `yaml:"tools,omitempty" json:"tools,omitempty"`
 	ExpiresAt int64    `yaml:"expires_at,omitempty" json:"expires_at,omitempty"`
+	// BrowserProfiles are the owner's logged-in profiles this caller may drive, as
+	// "<browser_id>/<dir>". The headless sandbox is always available; nothing else is by default.
+	BrowserProfiles []string `yaml:"browser_profiles,omitempty" json:"browser_profiles,omitempty"`
 }
 
 // ClientGrant authorizes one same-computer native client (such as StuDev Windows)
@@ -147,6 +153,9 @@ type WebGrant struct {
 	// Tools names built-in or non-tab capabilities the owner lends this website.
 	Tools     []string `yaml:"tools,omitempty" json:"tools,omitempty"`
 	ExpiresAt int64    `yaml:"expires_at,omitempty" json:"expires_at,omitempty"`
+	// BrowserProfiles are the owner's logged-in profiles this caller may drive, as
+	// "<browser_id>/<dir>". The headless sandbox is always available; nothing else is by default.
+	BrowserProfiles []string `yaml:"browser_profiles,omitempty" json:"browser_profiles,omitempty"`
 }
 
 type Browser struct {
@@ -154,6 +163,11 @@ type Browser struct {
 	Token          string   `yaml:"token,omitempty"`
 	CDPEndpoints   []string `yaml:"cdp_endpoints,omitempty"`
 	DisableAutoCDP bool     `yaml:"disable_auto_cdp,omitempty"`
+	// DefaultProfile names the owner's profile used when a caller names none, as
+	// "<browser_id>/<profile dir>" (for example "edge/Default").
+	DefaultProfile string `yaml:"default_profile,omitempty"`
+	// SandboxDir holds the agent-owned headless profile; derived from the config location.
+	SandboxDir string `yaml:"-"`
 }
 
 type OpenAI struct {
