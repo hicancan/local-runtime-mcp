@@ -103,7 +103,7 @@ func Start(ctx context.Context, cfg *config.Config) (*Host, error) {
 	}
 
 	if cfg.Path != "" {
-		cfg.Browser.SandboxDir = filepath.Join(filepath.Dir(cfg.Path), "browser-sandbox")
+		cfg.Browser.StateDir = filepath.Dir(cfg.Path)
 	}
 	bridge, err := browser.Start(ctx, cfg.Browser)
 	if err != nil {

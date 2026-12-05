@@ -136,3 +136,59 @@ func TestScopeGuardsTabsAndBrowserRoot(t *testing.T) {
 		t.Fatalf("granted tab access: %v", err)
 	}
 }
+
+func TestDefaultContextIsKnownBeforeAnyOpenAndOutlivesTheDaemon(t *testing.T) {
+	srv, wsURL := startMockCDPServer(t)
+	defer srv.Close()
+	ctx := context.Background()
+	state := t.TempDir()
+	start := func() *Bridge {
+		bridge, err := Start(ctx, config.Browser{CDPEndpoints: []string{wsURL}, DisableAutoCDP: true, StateDir: state})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bridge
+	}
+	bridge := start()
+	granted := WithScope(ctx, []string{"cdp-1/Default"})
+	tabs, err := bridge.Tabs(granted, "cdp-1")
+	if err != nil || len(tabs) == 0 {
+		t.Fatalf("a granted caller must see the default profile's existing tabs on first contact, got %d %v", len(tabs), err)
+	}
+	for _, tab := range tabs {
+		if tab.Profile != "cdp-1/Default" {
+			t.Fatalf("existing tab must name its profile: %#v", tab)
+		}
+	}
+	bridge.Close(ctx)
+
+	// A new daemon on the same browser run starts with what the last one learned.
+	again := start()
+	defer again.Close(ctx)
+	again.refreshDiscovered(true)
+	again.mu.Lock()
+	got := again.cdpConns["cdp-1"].contexts["Default"]
+	again.mu.Unlock()
+	if got != "CTX-DEFAULT" {
+		t.Fatalf("learned contexts must survive a restart of lrmcp, got %q", got)
+	}
+}
+
+func TestProfileDirOfAcceptsOnlyDirectChildrenOfTheUserDataDir(t *testing.T) {
+	cases := []struct {
+		path, udd, dir string
+		ok             bool
+	}{
+		{`C:\Users\me\AppData\Local\Google\Chrome\User Data\Profile 6`, `C:\Users\me\AppData\Local\Google\Chrome\User Data`, "Profile 6", true},
+		{`c:\users\ME\appdata\local\google\chrome\user data\Default\`, `C:\Users\me\AppData\Local\Google\Chrome\User Data`, "Default", true},
+		{"/home/me/.config/google-chrome/Profile 1", "/home/me/.config/google-chrome", "Profile 1", true},
+		{`D:\Other\Default`, `C:\Users\me\AppData\Local\Google\Chrome\User Data`, "", false},
+		{`C:\x\Default`, "", "Default", true},
+	}
+	for _, c := range cases {
+		dir, ok := profileDirOf(c.path, c.udd)
+		if dir != c.dir || ok != c.ok {
+			t.Errorf("profileDirOf(%q, %q) = %q %v, want %q %v", c.path, c.udd, dir, ok, c.dir, c.ok)
+		}
+	}
+}

@@ -3,9 +3,10 @@ package jsrt
 import "strings"
 
 const helpIndex = `Local Runtime MCP (lrmcp) JS SDK — call help("<topic>") for details.
-Topics: proc, fs, browser, tab, locator, desktop, img, files, workflows, utils
+Topics: runtime, proc, fs, browser, tab, locator, desktop, img, files, workflows, utils
 
 Quick reference:
+- runtime: runtime.info() -> { version, host, os, arch, access: { read_only, browser_profiles } }
 - proc:    proc.run(program, args?, opts?) | proc.run({ cmd, shell?, cwd?, env?, stdin?, timeout_seconds?, max_output_tokens?, yield_time_ms?, io_mode? }) | proc.continue(opts) | proc.kill(session_id)
 - fs:      fs.list(path, opts?) | fs.stat(path, opts?) | fs.read(path, { start_line?, end_line?, line_count?, max_bytes?, with_sha256? }) | fs.write(path, content, opts?) | fs.patch(path, hunks, expected_sha256) | fs.search(path, query, opts?)
 - browser: browser.status() | browser.profiles() | browser.use(profile) | browser.connect(browser_id?) | browser.tabs(browser_idOrOpts?) | browser.open(url, opts?) | browser.tab(id) | browser.cdp(method, params?, browser_id?) | browser.traceStart(opts?) | browser.traceStop(file_path?, browser_id?) | browser.cleanup()
@@ -22,6 +23,11 @@ Tips:
 - Parallelize independent calls with await Promise.allSettled([...]).`
 
 var helpTopics = map[string]string{
+	"runtime": `runtime SDK (synchronous):
+- runtime.info() -> { version, host, os, arch, access: { read_only, browser_profiles } }
+    version: this lrmcp's version; host: the machine's name; os/arch as Go reports them.
+    access.browser_profiles: "all" for the owner; for a remote caller, the profiles this call may act in
+    ("sandbox" plus each granted "<browser_id>/<dir>").`,
 	"proc": `proc SDK (all methods return Promises):
 - proc.run(program, args?, opts?)
     program: string (executable path or name, e.g. "git" or "D:\\Dev\\local-runtime-mcp\\lrmcp.exe")

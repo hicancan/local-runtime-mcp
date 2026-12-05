@@ -44,9 +44,9 @@ func (b *Bridge) ensureSandbox(ctx context.Context) error {
 	if exe == "" {
 		return errors.New("sandbox needs Microsoft Edge, Google Chrome or Chromium installed")
 	}
-	dir := b.sandboxDir
-	if dir == "" {
-		dir = filepath.Join(os.TempDir(), "lrmcp-browser-sandbox")
+	dir := filepath.Join(os.TempDir(), "lrmcp-browser-sandbox")
+	if b.stateDir != "" {
+		dir = filepath.Join(b.stateDir, "browser-sandbox")
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create sandbox profile: %w", err)

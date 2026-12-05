@@ -133,6 +133,7 @@ const [snap, css, reqs] = await Promise.all([
   - `browser.status()` · `browser.profiles()` · `browser.use(profile)` · `browser.connect(browser_id?)` · `browser.tabs(browser_id? | { browser_id?, include_workers? }?)`
   - `browser.open(url, { profile?, active?, session_name? }?)` 在唯一确定的**浏览器身份**里开页（`edge/Default`、`chrome/Profile 6` 或身份名）：先看参数，再看 `browser.use`，再看配置里的 `browser.default_profile`，只有一个身份时就用它；有多个又没设默认会直接报错并列出可选项，绝不猜。返回的标签带 `.profile` 和 `.visible`。
   - `profile: "sandbox"` 是 lrmcp 自管的无头浏览器，资料目录独立且是空的：页面始终出帧（WebGL、动画、游戏都能试玩），也碰不到你的任何登录。远程调用方默认只有沙盒，要操作你已登录的身份得在 Studio 里单独授权。
+  - 每个标签页属于哪个身份，靠浏览器上下文精确对应：连上浏览器时用一个不进标签栏的隐藏页读 `chrome://version`，认出默认身份；其余身份在第一次在里面开页时认出。对应关系按浏览器进程存在配置目录的 `browser-contexts.json`，lrmcp 重启不丢。还没认出的身份，它已有的标签页不会给远程调用方看。
   - `browser.tab(id)` · `browser.cdp(method, params?, browser_id?)` · `browser.cleanup()`
   - `browser.traceStart({ browser_id?, tab_id?, reload?, ignore_cache?, categories? }?)` · `browser.traceStop(file_path?, browser_id?)`（`IO.read` 无损落盘原始轨迹 + 直接读取浏览器内核 Web Performance API：`ttfb_ms`、`fcp_ms`、`lcp_ms`、`dcl_ms`、`load_ms`、`cls`）
   - `tab.goto(url)` · `reload()` · `back()` · `forward()` · `close()` · `markHandoff()`
@@ -142,7 +143,7 @@ const [snap, css, reqs] = await Promise.all([
 - **`desktop`** — 内嵌 Rust Windows Graphics Capture（窗口被遮挡也能清晰抓帧）+ UI Automation（观察和语义控件操作绝不抢焦点；仅物理键鼠需借用独占令牌，屏幕底部带可随时点停的提示条）：
   - `desktop.targets({ pid?, title?, process? }?)` · `desktop.state(opts?)` · `desktop.wait(opts)` · `desktop.action(act)` · `desktop.control("status"|"acquire"|"release", opts?)`
 - **`img` 与 `emitImage`** — `img.read(path, { max_bytes?, max_pixels?, crop_x?, crop_y?, crop_width?, crop_height?, max_width?, max_height? }?)` · `emitImage(imgOrShotOrPath, label?)` 直接回传原生 MCP 多模态图片。
-- **`caps` 与标准全局对象** — `caps.list()` · `caps.call(name, args?, browser_id?, tab_id?)` · `print(...)` · `sleep(ms)` · `setTimeout` / `clearTimeout` · `URL` / `URLSearchParams` · `atob` / `btoa` · `Intl.DateTimeFormat` / `Date.toLocale*String`（内嵌 IANA `tzdata`） · `help(topic?)`。
+- **`runtime` 与标准全局对象** — `runtime.info()`（版本、主机名、系统，以及本次调用的权限：是否只读、能用哪些浏览器身份） · `print(...)` · `sleep(ms)` · `setTimeout` / `clearTimeout` · `URL` / `URLSearchParams` · `atob` / `btoa` · `Intl.DateTimeFormat` / `Date.toLocale*String`（内嵌 IANA `tzdata`） · `help(topic?)`。
 
 </details>
 

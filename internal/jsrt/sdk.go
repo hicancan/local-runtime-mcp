@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"runtime"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/hicancan/local-runtime-mcp/internal/filesystem"
 	runtimeimage "github.com/hicancan/local-runtime-mcp/internal/image"
 	runtimeprocess "github.com/hicancan/local-runtime-mcp/internal/process"
+	"github.com/hicancan/local-runtime-mcp/internal/version"
 )
 
 func (v *sessionVM) installGlobals() {
@@ -165,7 +167,32 @@ func (v *sessionVM) installGlobals() {
 	}
 	_ = v.vm.Set("sleep", sleepFn)
 	_ = v.vm.Set("help", helpFn)
+	_ = v.vm.Set("runtime", v.buildRuntimeSDK())
 	v.installWebGlobals()
+}
+
+// buildRuntimeSDK answers "which lrmcp is this, on which machine, and what may this
+// call do": the same answer locally and remotely, read from the running process and
+// the current cell rather than from whatever a browser extension reports.
+func (v *sessionVM) buildRuntimeSDK() *goja.Object {
+	obj := v.vm.NewObject()
+	_ = obj.Set("info", func() map[string]any {
+		host, _ := os.Hostname()
+		access := map[string]any{"read_only": v.isReadOnly(), "browser_profiles": "all"}
+		if cell := v.currentCell(); cell != nil {
+			if profiles, scoped := browser.ScopeOf(cell.ctx); scoped {
+				access["browser_profiles"] = append([]string{browser.SandboxProfile}, profiles...)
+			}
+		}
+		return map[string]any{
+			"version": version.Version,
+			"host":    host,
+			"os":      runtime.GOOS,
+			"arch":    runtime.GOARCH,
+			"access":  access,
+		}
+	})
+	return obj
 }
 
 func (v *sessionVM) isReadOnly() bool {
