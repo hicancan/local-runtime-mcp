@@ -22,6 +22,40 @@ type echoInput struct {
 	Text string `json:"text"`
 }
 
+func TestPopupReadsSavedGrantAndTogglesOnlyEnabled(t *testing.T) {
+	const site = "https://studev.cn"
+	path := filepath.Join(t.TempDir(), "local-runtime-mcp.yaml")
+	if err := os.WriteFile(path, []byte("grants: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := capability.Load("", &unavailableTabs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := newGrantStore([]config.WebGrant{{Site: site, Use: true, Mode: "read_only", Tools: []string{"echo_read"}}}, config.RemoteGrants{}, nil, path, registry, fixtureMachine(t), nil, nil)
+	for _, step := range []struct {
+		method string
+		body   string
+		on     bool
+	}{{"get", "", true}, {"set_access", `{"kind":"web","id":"https://studev.cn","enabled":false}`, false}, {"set_access", `{"kind":"web","id":"https://studev.cn","enabled":true}`, true}} {
+		raw, err := store.handle(step.method, site, json.RawMessage(step.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		view := raw.(map[string]any)["site_access"].(*AccessEntry)
+		if view.ID != site || view.Enabled != step.on || view.Mode != "read_only" {
+			t.Fatalf("incorrect saved popup view after %s: %+v", step.method, view)
+		}
+	}
+	saved, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Grants.Web) != 1 || !saved.Grants.Web[0].Use || saved.Grants.Web[0].Mode != "read_only" || !contains(saved.Grants.Web[0].Tools, "echo_read") {
+		t.Fatal("popup toggle changed saved mode or selection")
+	}
+}
+
 func fixtureMachine(t *testing.T) *machineTools {
 	t.Helper()
 	server := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)

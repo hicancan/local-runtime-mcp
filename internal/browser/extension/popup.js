@@ -41,12 +41,12 @@ function row(text, title, checked, change) {
     box.addEventListener('change', () => change(box.checked));
     return el('label', { className: 'row', title }, box, el('span', {}, text));
 }
-function section(title, on, toggle, hint, body) {
-    const master = el('input', { type: 'checkbox', checked: on });
+function section(title, on, toggle, hint, body, expired) {
+    const master = el('input', { type: 'checkbox', checked: on, disabled: expired });
     master.addEventListener('change', () => toggle(master.checked));
     const head = el('label', {}, el('span', { className: on ? 'dot on' : 'dot' }), el('span', {}, title), master);
     const node = el('section', { className: 'uses' }, head);
-    if (on) {
+    if (on || expired) {
         node.append(el('p', { className: 'hint' }, hint));
         if (body)
             node.append(body);
@@ -56,6 +56,8 @@ function section(title, on, toggle, hint, body) {
 let view = null;
 let origin = '';
 async function mutate(run, okKey) {
+    for (const control of panel.querySelectorAll('input, button'))
+        control.disabled = true;
     try {
         view = await run();
         status.textContent = t(okKey);
@@ -69,9 +71,11 @@ async function mutate(run, okKey) {
 }
 function currentSiteSection() {
     const site = view.site;
-    const entry = (view.access?.entries ?? []).find(e => e.kind === 'web' && e.id === site);
+    const entry = view.site_access;
     const on = Boolean(entry?.enabled);
-    const avail = view.access?.available_workflows ?? view.pageTools ?? [];
+    const mode = entry?.mode ?? 'workflows';
+    const expired = Boolean(entry?.expires_at && Date.now() >= entry.expires_at * 1000);
+    const avail = mode === 'workflows' ? view.pageTools : [];
     const chosen = new Set(entry?.workflows ?? []);
     const wfRows = avail.map(d => row(d.title || d.name, `${d.name} — ${d.description}`, chosen.has(d.name), checked => {
         const next = new Set(chosen);
@@ -79,14 +83,20 @@ function currentSiteSection() {
             next.add(d.name);
         else
             next.delete(d.name);
-        void mutate(() => setAccess(origin, { kind: 'web', id: site, enabled: true, mode: 'workflows', set_workflows: true, workflows: [...next] }), 'saved');
+        void mutate(() => setAccess(origin, { kind: 'web', id: site, set_workflows: true, workflows: [...next] }), 'saved');
     }));
     const hint = language === 'zh_CN'
-        ? '开启后允许该站点通过 Web Bridge 调用已勾选的工作流（完整授权矩阵与工作流 Git 历史请在 Studio 查看）。'
-        : 'Authorize this website to invoke checked workflows via Web Bridge (manage all sites, tokens & Git history in Studio).';
+        ? (expired ? '授权已过期，请在活动台调整有效期。'
+            : mode === 'read_only' ? '当前模式为只读，可在活动台查看或修改。'
+                : mode === 'full' ? '当前模式为完整权限，可在活动台查看或修改。'
+                    : '此网站可以调用已勾选的工作流。')
+        : (expired ? 'This grant expired. Change its expiration in Studio.'
+            : mode === 'read_only' ? 'This site has read-only access. Manage it in Studio.'
+                : mode === 'full' ? 'This site has full access. Manage it in Studio.'
+                    : 'This site can run the selected workflows.');
     return section(t('usesTitle'), on, checked => {
-        void mutate(() => setAccess(origin, { kind: 'web', id: site, enabled: checked, mode: entry?.mode || 'workflows' }), 'saved');
-    }, hint, wfRows.length ? el('div', { className: 'group' }, el('h4', {}, language === 'zh_CN' ? '允许调用的工作流' : 'Allowed Workflows'), ...wfRows) : null);
+        void mutate(() => setAccess(origin, { kind: 'web', id: site, enabled: checked }), 'saved');
+    }, hint, wfRows.length ? el('div', { className: 'group' }, el('h4', {}, language === 'zh_CN' ? '允许调用的工作流' : 'Allowed Workflows'), ...wfRows) : null, expired);
 }
 function paintConnection() {
     const connection = $('connection');

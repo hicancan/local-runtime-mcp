@@ -66,6 +66,19 @@ type AccessUpdate struct {
 	Profiles *[]string `json:"browser_profiles,omitempty"`
 }
 
+func webAccessEntry(g config.WebGrant, now int64) AccessEntry {
+	mode, flows := webModeAndWorkflows(g)
+	state := grantState(!g.Use, g.ExpiresAt, now)
+	return AccessEntry{
+		Kind: "web", ID: g.Site,
+		Label:   strings.TrimPrefix(strings.TrimPrefix(g.Site, "https://"), "http://"),
+		Channel: "网站", AuthLabel: "扩展桥", Detail: g.Site,
+		Enabled: state == "active", Configured: true, Removable: true,
+		State: state, Mode: mode, Workflows: flows,
+		ExpiresAt: g.ExpiresAt, TTLSeconds: remainingTTL(g.ExpiresAt),
+	}
+}
+
 // normalizeSiteInput accepts "studev.cn", "https://studev.cn", or "http://127.0.0.1:4321"
 // and converts it to its canonical registrable site origin.
 func normalizeSiteInput(raw string) (string, error) {
@@ -224,32 +237,11 @@ func (s *grantStore) accessSnapshot() AccessSnapshot {
 
 	// 3. Authorized external websites (Web Bridge, e.g. studev.cn, hicancan.top).
 	for _, g := range sites {
-		mode, flows := webModeAndWorkflows(g)
-		expired := g.ExpiresAt > 0 && now > g.ExpiresAt
-		active := g.Use && !expired
-		state := "stopped"
-		if expired && g.Use {
-			state = "expired"
-		} else if active {
-			state = "active"
+		entry := webAccessEntry(g, now)
+		if entry.Enabled {
 			activeCount++
 		}
-		entries = append(entries, AccessEntry{
-			Kind:       "web",
-			ID:         g.Site,
-			Label:      strings.TrimPrefix(strings.TrimPrefix(g.Site, "https://"), "http://"),
-			Channel:    "网站",
-			AuthLabel:  "扩展桥",
-			Detail:     g.Site,
-			Enabled:    active,
-			Configured: true,
-			Removable:  true,
-			State:      state,
-			Mode:       mode,
-			Workflows:  flows,
-			ExpiresAt:  g.ExpiresAt,
-			TTLSeconds: remainingTTL(g.ExpiresAt),
-		})
+		entries = append(entries, entry)
 	}
 
 	avail := []capability.Definition{}
@@ -271,39 +263,11 @@ func (s *grantStore) setAccess(upd AccessUpdate) (AccessSnapshot, error) {
 	}
 	switch upd.Kind {
 	case "web":
-		site, err := normalizeSiteInput(upd.ID)
+		grant, err := s.updateWebAccess(upd)
 		if err != nil {
 			return AccessSnapshot{}, err
 		}
-		s.mu.RLock()
-		existing, ok := s.bySite[site]
-		s.mu.RUnlock()
-		if !ok {
-			existing = config.WebGrant{Site: site, Mode: "workflows"}
-		}
-		if upd.Enabled != nil {
-			existing.Use = *upd.Enabled
-		}
-		if upd.Mode != "" {
-			if upd.Mode != "workflows" && upd.Mode != "read_only" && upd.Mode != "full" {
-				return AccessSnapshot{}, fmt.Errorf("invalid access mode %q", upd.Mode)
-			}
-			existing.Mode = upd.Mode
-		} else if existing.Mode == "" {
-			existing.Mode = "workflows"
-		}
-		existing.ExpiresAt = computeExpiresAt(upd.TTLSeconds, existing.ExpiresAt)
-		if upd.SetFlows || upd.Mode != "" {
-			flows := upd.Workflows
-			if !upd.SetFlows {
-				_, flows = webModeAndWorkflows(existing)
-			}
-			s.applyWebWorkflows(&existing, flows)
-		}
-		if err := s.upsertWeb(existing); err != nil {
-			return AccessSnapshot{}, err
-		}
-		s.audit.RecordSystem("access", fmt.Sprintf("Updated website access %s (enabled=%t mode=%s)", site, existing.Use, existing.Mode), map[string]any{"site": site, "enabled": existing.Use, "mode": existing.Mode})
+		s.audit.RecordSystem("access", fmt.Sprintf("Updated website access %s (enabled=%t mode=%s)", grant.Site, grant.Use, grant.Mode), map[string]any{"site": grant.Site, "enabled": grant.Use, "mode": grant.Mode})
 
 	case "remote", "binding":
 		if err := s.updateRemoteAccess(upd); err != nil {
@@ -357,17 +321,38 @@ func (s *grantStore) applyWebWorkflows(g *config.WebGrant, flows []string) {
 	g.Tools = tools
 }
 
-func (s *grantStore) upsertWeb(g config.WebGrant) error {
-	slices.Sort(g.Tools)
-	g.Tools = slices.Compact(g.Tools)
+func (s *grantStore) updateWebAccess(upd AccessUpdate) (config.WebGrant, error) {
+	site, err := normalizeSiteInput(upd.ID)
+	if err != nil {
+		return config.WebGrant{}, err
+	}
+	if upd.Mode != "" && upd.Mode != "workflows" && upd.Mode != "read_only" && upd.Mode != "full" {
+		return config.WebGrant{}, fmt.Errorf("invalid access mode %q", upd.Mode)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if !config.ValidSite(g.Site) {
-		return errors.New("a grant needs one site, like https://studev.cn")
+	g, ok := s.bySite[site]
+	if !ok {
+		g = config.WebGrant{Site: site, Mode: "workflows"}
+	}
+	if upd.Enabled != nil {
+		g.Use = *upd.Enabled
+	}
+	mode, flows := webModeAndWorkflows(g)
+	g.Mode = mode
+	if upd.Mode != "" {
+		g.Mode = upd.Mode
+	}
+	if upd.SetFlows {
+		flows = upd.Workflows
+	}
+	g.ExpiresAt = computeExpiresAt(upd.TTLSeconds, g.ExpiresAt)
+	if upd.SetFlows || upd.Mode != "" {
+		s.applyWebWorkflows(&g, flows)
 	}
 	if err := s.checkWebEntry(g); err != nil {
-		return err
+		return config.WebGrant{}, err
 	}
 	next := map[string]config.WebGrant{}
 	for site, existing := range s.bySite {
@@ -375,10 +360,10 @@ func (s *grantStore) upsertWeb(g config.WebGrant) error {
 	}
 	next[g.Site] = g
 	if err := s.saveWebGrantsLocked(next); err != nil {
-		return err
+		return config.WebGrant{}, err
 	}
 	s.bySite = next
-	return nil
+	return g, nil
 }
 
 func (s *grantStore) removeWebSite(rawSite string) (AccessSnapshot, error) {

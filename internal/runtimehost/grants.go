@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hicancan/local-runtime-mcp/internal/audit"
 	"github.com/hicancan/local-runtime-mcp/internal/browser"
@@ -302,11 +303,17 @@ func (s *grantStore) view(origin string) map[string]any {
 			desktopOwned = true
 		}
 	}
+	var access *AccessEntry
+	if grant, ok := s.get(origin); ok {
+		entry := webAccessEntry(grant, time.Now().Unix())
+		access = &entry
+	}
 	return map[string]any{
-		"site":      site,
-		"grants":    s.all(),
-		"pageTools": s.registry.List(),
-		"machine":   s.machine.list(),
+		"site":        site,
+		"site_access": access,
+		"grants":      s.all(),
+		"pageTools":   s.registry.List(),
+		"machine":     s.machine.list(),
 		"runtime": map[string]any{
 			"attached_clients": attached,
 			"desktop_owned":    desktopOwned,

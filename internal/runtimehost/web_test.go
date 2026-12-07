@@ -82,3 +82,33 @@ func TestValidateExactOriginsAndCredentialSeparation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestWebCatalogDoesNotAdvertiseUnavailableReadOnlyMachineTools(t *testing.T) {
+	registry, err := capability.Load("", &unavailableTabs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine := fixtureMachine(t)
+	const origin = "https://studev.example"
+	grant := config.WebGrant{Site: origin, Use: true, Mode: "read_only"}
+	handler := webHandler(newGrantStore([]config.WebGrant{grant}, config.RemoteGrants{}, nil, "", registry, machine, nil, nil), registry, nil)
+	listed, err := handler(context.Background(), browser.WebSource{Origin: origin}, browser.WebRequest{Method: "capabilities.list", Params: json.RawMessage(`{}`)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.([]capability.Definition)) != 0 {
+		t.Fatal("read-only mode advertised an ungranted machine tool")
+	}
+	def, ok := machine.find("echo_read")
+	if !ok {
+		t.Fatal("test tool not registered")
+	}
+	grant.Tools = []string{def.Name}
+	if _, allowed := webToolTarget(grant, "read_only", def, true); !allowed {
+		t.Fatal("read-only mode hid an explicitly granted read-only tool")
+	}
+	def.Annotations.DestructiveHint = true
+	if _, allowed := webToolTarget(grant, "read_only", def, true); allowed {
+		t.Fatal("read-only mode allowed a destructive tool")
+	}
+}

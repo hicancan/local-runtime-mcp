@@ -60,7 +60,7 @@ func webHandler(grants *grantStore, registry *capability.Registry, store *audit.
 		if !ok || !grant.Use {
 			return nil, errors.New("this website has no local runtime grant")
 		}
-		if grant.ExpiresAt > 0 && time.Now().Unix() > grant.ExpiresAt {
+		if grant.ExpiresAt > 0 && time.Now().Unix() >= grant.ExpiresAt {
 			return nil, errors.New("this website grant has expired")
 		}
 		mode, _ := webModeAndWorkflows(grant)
@@ -68,22 +68,12 @@ func webHandler(grants *grantStore, registry *capability.Registry, store *audit.
 		case "capabilities.list":
 			result := []capability.Definition{}
 			for _, d := range registry.List() {
-				if mode == "full" {
-					result = append(result, d)
-					continue
-				}
-				if mode == "read_only" && d.Annotations.ReadOnlyHint && !d.Annotations.DestructiveHint {
-					result = append(result, d)
-					continue
-				}
-				if _, ok := grant.Capabilities[d.Name]; ok {
-					result = append(result, d)
-				} else if !d.IsTabScoped() && contains(grant.Tools, d.Name) {
+				if _, ok := webToolTarget(grant, mode, d, false); ok {
 					result = append(result, d)
 				}
 			}
 			for _, d := range grants.machine.list() {
-				if mode == "full" || (mode == "read_only" && d.Annotations.ReadOnlyHint && !d.Annotations.DestructiveHint) || contains(grant.Tools, d.Name) {
+				if _, ok := webToolTarget(grant, mode, d, true); ok {
 					result = append(result, d)
 				}
 			}
@@ -96,9 +86,17 @@ func webHandler(grants *grantStore, registry *capability.Registry, store *audit.
 			rawInput, _ := json.Marshal(p.Input)
 			start := time.Now()
 			def, hasDef := registry.Get(p.Name)
-			_, isBuiltIn := grants.machine.find(p.Name)
-			allowedByMode := mode == "full" || (mode == "read_only" && ((hasDef && def.Annotations.ReadOnlyHint && !def.Annotations.DestructiveHint) || (isBuiltIn && p.Name == "wait")))
-			if contains(grant.Tools, p.Name) || (allowedByMode && (isBuiltIn || (hasDef && !def.IsTabScoped()))) {
+			builtin, isBuiltIn := grants.machine.find(p.Name)
+			if isBuiltIn {
+				def = builtin
+			} else if !hasDef {
+				return nil, errors.New("this workflow is not granted to this website")
+			}
+			target, allowed := webToolTarget(grant, mode, def, isBuiltIn)
+			if !allowed {
+				return nil, errors.New("this workflow is not granted to this website")
+			}
+			if target == "" {
 				evID, sid := store.StartTool(audit.StartToolInput{
 					SessionID:  "web:" + source.Origin,
 					AgentID:    source.Origin,
@@ -141,14 +139,6 @@ func webHandler(grants *grantStore, registry *capability.Registry, store *audit.
 				}
 				return res, err
 			}
-			target, ok := grant.Capabilities[p.Name]
-			if !ok && allowedByMode && hasDef && def.IsTabScoped() && len(def.Origins) > 0 {
-				target = def.Origins[0] + "/"
-				ok = true
-			}
-			if !ok {
-				return nil, errors.New("this workflow is not granted to this website")
-			}
 			evID, sid := store.StartTool(audit.StartToolInput{
 				SessionID:  "web:" + source.Origin,
 				AgentID:    source.Origin,
@@ -172,6 +162,31 @@ func webHandler(grants *grantStore, registry *capability.Registry, store *audit.
 			return nil, errors.New("unsupported local runtime operation")
 		}
 	}
+}
+
+// A definition is advertised only when this exact invocation route is allowed.
+// A tab workflow must have a usable target. Other capabilities run locally.
+func webToolTarget(grant config.WebGrant, mode string, def capability.Definition, builtin bool) (string, bool) {
+	if builtin {
+		if mode == "read_only" {
+			return "", def.Name == "wait" || (def.Annotations.ReadOnlyHint && !def.Annotations.DestructiveHint && contains(grant.Tools, def.Name))
+		}
+		return "", mode == "full" || contains(grant.Tools, def.Name)
+	}
+	if def.IsLocalOnly() || (mode == "read_only" && (!def.Annotations.ReadOnlyHint || def.Annotations.DestructiveHint)) {
+		return "", false
+	}
+	implicit := mode == "full" || mode == "read_only"
+	if !def.IsTabScoped() {
+		return "", implicit || contains(grant.Tools, def.Name)
+	}
+	if target := grant.Capabilities[def.Name]; target != "" {
+		return target, allowsTarget(def, target)
+	}
+	if implicit && len(def.Origins) > 0 {
+		return def.Origins[0] + "/", true
+	}
+	return "", false
 }
 
 func decodeWeb(data []byte, target any) error {
