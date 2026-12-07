@@ -56,6 +56,7 @@ export function covers(site, origin) {
 export function roles(view, origin) {
     if (!view)
         return { uses: false, provides: false };
-    const own = view.grants.find(grant => covers(grant.Site, origin));
-    return { uses: Boolean(own?.Use), provides: Boolean(own?.Provide) };
+    const own = view.grants.find(grant => covers(grant.site, origin));
+    const fresh = !own?.expires_at || Date.now() < own.expires_at * 1000;
+    return { uses: Boolean(own?.use && fresh), provides: Boolean(own?.provide) };
 }

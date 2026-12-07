@@ -13,10 +13,12 @@ test('a site grant covers its subdomains, while a local origin covers only itsel
 
 test('the toolbar roles follow real grants only', () => {
   const view = { site: '', pageTools: [], machine: [], grants: [
-    { Site: 'https://hicancan.top', Use: true, Tools: [] },
-    { Site: 'https://icourse163.org', Provide: true },
+    { site: 'https://hicancan.top', use: true },
+    { site: 'https://icourse163.org', provide: true },
+    { site: 'https://expired.example', use: true, expires_at: 1 },
   ] };
   assert.deepEqual(roles(view, 'https://studev.hicancan.top'), { uses: true, provides: false });
   assert.deepEqual(roles(view, 'https://www.icourse163.org'), { uses: false, provides: true });
+  assert.deepEqual(roles(view, 'https://expired.example'), { uses: false, provides: false });
   assert.deepEqual(roles(null, 'https://studev.hicancan.top'), { uses: false, provides: false });
 });

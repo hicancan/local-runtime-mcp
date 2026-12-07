@@ -11,28 +11,14 @@ export type Definition = {
   programs?: string[];
   annotations: { readOnlyHint: boolean; destructiveHint: boolean };
 };
-export type Grant = { Site: string; Use?: boolean; Provide?: boolean; Mode?: string; Capabilities?: Record<string, string>; Tools?: string[] };
-export type AccessEntry = {
-  kind: 'web' | 'remote' | 'client';
+export type Grant = { site: string; use?: boolean; provide?: boolean; expires_at?: number };
+export type SiteAccess = {
   id: string;
-  label: string;
-  channel?: string;
-  auth_label?: string;
-  detail?: string;
   enabled: boolean;
-  configured: boolean;
-  removable?: boolean;
   state: string;
   mode: 'workflows' | 'read_only' | 'full';
   workflows?: string[];
   expires_at?: number;
-  ttl_remaining_seconds?: number;
-  last_error?: string;
-};
-export type AccessSnapshot = {
-  entries: AccessEntry[];
-  available_workflows: Definition[];
-  active_external: number;
 };
 export type AccessUpdate = {
   kind: 'web';
@@ -49,7 +35,7 @@ export type View = {
   grants: Grant[];
   pageTools: Definition[];
   machine: Definition[];
-  access?: AccessSnapshot;
+  site_access: SiteAccess | null;
   runtime?: RuntimeSummary;
 };
 
@@ -111,6 +97,7 @@ export function covers(site: string, origin: string): boolean {
 /** Whether the active page is currently authorized to call lrmcp. */
 export function roles(view: View | null, origin: string): { uses: boolean; provides: boolean } {
   if (!view) return { uses: false, provides: false };
-  const own = view.grants.find(grant => covers(grant.Site, origin));
-  return { uses: Boolean(own?.Use), provides: Boolean(own?.Provide) };
+  const own = view.grants.find(grant => covers(grant.site, origin));
+  const fresh = !own?.expires_at || Date.now() < own.expires_at * 1000;
+  return { uses: Boolean(own?.use && fresh), provides: Boolean(own?.provide) };
 }
