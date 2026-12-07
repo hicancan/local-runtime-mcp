@@ -284,7 +284,7 @@ func (s *grantStore) setAccess(upd AccessUpdate) (AccessSnapshot, error) {
 	return s.accessSnapshot(), nil
 }
 
-func (s *grantStore) applyWebWorkflows(g *config.WebGrant, flows []string) {
+func (s *grantStore) applyWebWorkflows(g *config.WebGrant, flows []string, targets map[string]string) error {
 	defs := map[string]capability.Definition{}
 	if s.registry != nil {
 		for _, d := range s.registry.List() {
@@ -299,11 +299,15 @@ func (s *grantStore) applyWebWorkflows(g *config.WebGrant, flows []string) {
 			continue
 		}
 		if d.IsTabScoped() && len(d.Origins) > 0 {
-			if prev, had := g.Capabilities[name]; had && allowsTarget(d, prev) {
-				caps[name] = prev
-			} else {
-				caps[name] = d.Origins[0] + "/"
+			target, supplied := targets[name]
+			if !supplied {
+				target = g.Capabilities[name]
 			}
+			target = strings.TrimSpace(target)
+			if !validTargetURL(target) || !allowsTarget(d, target) {
+				return fmt.Errorf("workflow %q requires an exact target page on one of its declared origins", name)
+			}
+			caps[name] = target
 		} else if !d.IsTabScoped() && !d.IsLocalOnly() {
 			tools = append(tools, name)
 		}
@@ -319,6 +323,7 @@ func (s *grantStore) applyWebWorkflows(g *config.WebGrant, flows []string) {
 	tools = slices.Compact(tools)
 	g.Capabilities = caps
 	g.Tools = tools
+	return nil
 }
 
 func (s *grantStore) updateWebAccess(upd AccessUpdate) (config.WebGrant, error) {
@@ -349,7 +354,9 @@ func (s *grantStore) updateWebAccess(upd AccessUpdate) (config.WebGrant, error) 
 	}
 	g.ExpiresAt = computeExpiresAt(upd.TTLSeconds, g.ExpiresAt)
 	if upd.SetFlows || upd.Mode != "" {
-		s.applyWebWorkflows(&g, flows)
+		if err := s.applyWebWorkflows(&g, flows, upd.Targets); err != nil {
+			return config.WebGrant{}, err
+		}
 	}
 	if err := s.checkWebEntry(g); err != nil {
 		return config.WebGrant{}, err
