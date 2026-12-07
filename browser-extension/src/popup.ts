@@ -79,7 +79,7 @@ function currentSiteSection(): HTMLElement {
   const on = Boolean(entry?.enabled);
   const mode = entry?.mode ?? 'workflows';
   const expired = Boolean(entry?.expires_at && Date.now() >= entry.expires_at * 1000);
-  const avail: Definition[] = mode === 'workflows' ? view!.pageTools : [];
+  const avail: Definition[] = mode === 'workflows' ? view!.pageTools.filter(item => !item.scopes?.includes('tab')) : [];
   const chosen = new Set(entry?.workflows ?? []);
   const wfRows = avail.map(d => row(d.title || d.name, `${d.name} — ${d.description}`, chosen.has(d.name), checked => {
     const next = new Set(chosen);
@@ -90,11 +90,11 @@ function currentSiteSection(): HTMLElement {
     ? (expired ? '授权已过期，请在活动台调整有效期。'
       : mode === 'read_only' ? '当前模式为只读，可在活动台查看或修改。'
       : mode === 'full' ? '当前模式为完整权限，可在活动台查看或修改。'
-      : '此网站可以调用已勾选的工作流。')
+      : '此网站可以调用已勾选的工作流。需要读取其他网页时，请在活动台绑定目标页。')
     : (expired ? 'This grant expired. Change its expiration in Studio.'
       : mode === 'read_only' ? 'This site has read-only access. Manage it in Studio.'
       : mode === 'full' ? 'This site has full access. Manage it in Studio.'
-      : 'This site can run the selected workflows.');
+      : 'This site can run the selected workflows. Bind target pages in Studio.');
   return section(t('usesTitle'), on, checked => {
     void mutate(() => setAccess(origin, { kind: 'web', id: site, enabled: checked }), 'saved');
   }, hint, wfRows.length ? el('div', { className: 'group' }, el('h4', {}, language === 'zh_CN' ? '允许调用的工作流' : 'Allowed Workflows'), ...wfRows) : null, expired);

@@ -1282,10 +1282,11 @@
     );
 
     let flowPicker = null;
-    if (curMode === 'workflows') {
+    if (curMode === 'workflows' || entry.kind === 'web') {
       const candidates = entry.kind === 'client'
         ? availWorkflows.filter(wf => wf.scopes?.includes('tab') && wf.annotations?.readOnlyHint && !wf.annotations?.destructiveHint)
-        : availWorkflows;
+        : availWorkflows.filter(wf => (curMode === 'workflows' || wf.scopes?.includes('tab'))
+          && (curMode !== 'read_only' || (wf.annotations?.readOnlyHint && !wf.annotations?.destructiveHint)));
       const chips = candidates.map((wf) => {
         const isChecked = checkedSet.has(wf.name);
         return el('button', {
@@ -1296,12 +1297,11 @@
             const next = new Set(checkedSet);
             if (isChecked) next.delete(wf.name); else next.add(wf.name);
             const payload = { kind: entry.kind, id: entry.id, set_workflows: true, workflows: [...next] };
-            if (entry.kind === 'client' && !isChecked) {
+            if ((entry.kind === 'client' || entry.kind === 'web' && wf.scopes?.includes('tab')) && !isChecked) {
               accessForm(wf.title || wf.name, [
                 dialogField(t('targetPage'), dialogInput('target', { type: 'url', required: true, placeholder: wf.origins?.[0] || 'https://' })),
               ], data => changeAccess('set', { ...payload, targets: { [wf.name]: data.get('target').trim() } }, true));
             } else {
-              if (entry.kind !== 'client') payload.mode = 'workflows';
               void toggleAccess(payload);
             }
           },

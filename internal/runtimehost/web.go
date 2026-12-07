@@ -180,13 +180,8 @@ func webToolTarget(grant config.WebGrant, mode string, def capability.Definition
 	if !def.IsTabScoped() {
 		return "", implicit || contains(grant.Tools, def.Name)
 	}
-	if target := grant.Capabilities[def.Name]; target != "" {
-		return target, allowsTarget(def, target)
-	}
-	if implicit && len(def.Origins) > 0 {
-		return def.Origins[0] + "/", true
-	}
-	return "", false
+	target := grant.Capabilities[def.Name]
+	return target, target != "" && allowsTarget(def, target)
 }
 
 func decodeWeb(data []byte, target any) error {

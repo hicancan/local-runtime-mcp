@@ -246,8 +246,25 @@ func TestUnifiedExternalAccessModel(t *testing.T) {
 	ctrl := &fakeTunnelCtrl{active: map[string]bool{"cloudflare": true}}
 	host.SetTunnelController(ctrl)
 
-	if _, err := host.AddWebSite("studev.cn", []string{"demo.read"}, 0); err != nil {
+	if _, err := host.AddWebSite("studev.cn", nil, 0); err != nil {
 		t.Fatal(err)
+	}
+	webUpdate := AccessUpdate{Kind: "web", ID: "studev.cn", Mode: "read_only", SetFlows: true, Workflows: []string{"demo.read"}}
+	if _, err := host.SetAccess(webUpdate); err == nil {
+		t.Fatal("a website workflow accepted a guessed target page")
+	}
+	webUpdate.Targets = map[string]string{"demo.read": "https://elsewhere.test/course"}
+	if _, err := host.SetAccess(webUpdate); err == nil {
+		t.Fatal("a website workflow accepted an undeclared origin")
+	}
+	webUpdate.Targets["demo.read"] = "https://example.test/course"
+	if _, err := host.SetAccess(webUpdate); err != nil {
+		t.Fatal(err)
+	}
+	grant, _ := host.grants.get("https://studev.cn")
+	workflow, _ := host.grants.registry.Get("demo.read")
+	if target, allowed := webToolTarget(grant, grant.Mode, workflow, false); !allowed || target != "https://example.test/course" {
+		t.Fatalf("website workflow did not use the owner-bound page: %q", target)
 	}
 	snap, err := host.AddWebSite("https://hicancan.top", []string{"demo.export"}, 3600)
 	if err != nil || len(snap.Entries) != 4 || len(snap.Tunnels) != 3 || snap.ActiveExternal != 4 {
