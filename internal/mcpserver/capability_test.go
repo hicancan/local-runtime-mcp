@@ -90,7 +90,7 @@ func TestLocalOnlyCapabilityHasNoServerRouteWithoutLocalActivation(t *testing.T)
 type capabilityBrowser struct{}
 
 func (*capabilityBrowser) Tabs(context.Context, string) ([]browser.Tab, error) {
-	return []browser.Tab{{ID: "tab", URL: "https://example.test/course"}}, nil
+	return []browser.Tab{{ID: "tab", BrowserID: "chrome", Profile: "chrome/Default", URL: "https://example.test/course"}}, nil
 }
 
 func TestUnifiedCapabilitiesDiscoverableProposableAndCallableThroughRealMCP(t *testing.T) {
@@ -166,7 +166,7 @@ func TestUnifiedCapabilitiesDiscoverableProposableAndCallableThroughRealMCP(t *t
 	if err != nil {
 		t.Fatal("advertised tool schema has a broken reference:", err)
 	}
-	arguments := map[string]any{"browser_id": "profile", "tab_id": "tab", "arguments": map[string]any{"text": "question"}}
+	arguments := map[string]any{"browser_id": "chrome/Default", "tab_id": "tab", "arguments": map[string]any{"text": "question"}}
 	if err := resolved.Validate(arguments); err != nil {
 		t.Fatal("actual tools/list schema rejects valid routed arguments:", err)
 	}

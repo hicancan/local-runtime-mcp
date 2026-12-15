@@ -87,10 +87,10 @@ type cdpEntry struct {
 	dialErr    error
 	rejectedFP string
 	// extension marks a profile's extension endpoint, which lives exactly as long
-	// as its socket; install and instanceID name its browser and extension.
-	extension  bool
-	install    string
-	instanceID string
+	// as its socket; install names the browser and route identifies the extension boot.
+	extension bool
+	install   string
+	route     tabRoute
 }
 
 type tabOwnership struct {
@@ -997,8 +997,8 @@ func (b *Bridge) notifyTabGroup(profile, targetID, groupName string) {
 	if entry == nil || !entry.extension {
 		return
 	}
-	inst := b.instances[entry.instanceID]
-	if inst == nil || inst.socket == nil {
+	inst := b.instances[entry.route.browserID]
+	if inst == nil || inst.socket == nil || inst.peer.BootID != entry.route.bootID {
 		return
 	}
 	select {

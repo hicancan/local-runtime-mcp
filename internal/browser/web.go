@@ -81,7 +81,8 @@ func (b *Bridge) receiveWeb(writer http.ResponseWriter, request *http.Request) {
 		http.Error(writer, "web capability access is not enabled by the owner", http.StatusForbidden)
 		return
 	}
-	if old, exists := b.extTabs[envelope.Source.TabID]; exists && (old.browserID != envelope.InstanceID || old.bootID != envelope.BootID) {
+	route := tabRoute{envelope.InstanceID, envelope.BootID}
+	if old, exists := b.extTabs[envelope.Source.TabID]; exists && old != route {
 		b.mu.Unlock()
 		http.Error(writer, "sender tab belongs to a different browser generation", http.StatusConflict)
 		return
@@ -92,22 +93,20 @@ func (b *Bridge) receiveWeb(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	b.webActive++
-	b.extTabs[envelope.Source.TabID] = tabRoute{envelope.InstanceID, envelope.BootID}
-	b.mu.Unlock()
-	defer func() { b.mu.Lock(); b.webActive--; b.mu.Unlock() }()
-	// Route web-initiated capability calls through the active CDP browser engine.
-	cdpBrowserID := ""
-	for _, inst := range b.Status().Instances {
-		if inst.Connected {
-			cdpBrowserID = inst.BrowserID
-			break
+	b.extTabs[envelope.Source.TabID] = route
+	// Discovery and machine tools work without CDP. A tab workflow may use
+	// only the profile proven by this exact extension boot.
+	for profile, entry := range b.cdpConns {
+		if entry.extension && entry.route == route {
+			if envelope.Source.BrowserID != "" {
+				envelope.Source.BrowserID = ""
+				break
+			}
+			envelope.Source.BrowserID = profile
 		}
 	}
-	if cdpBrowserID != "" {
-		envelope.Source.BrowserID = cdpBrowserID
-	} else {
-		envelope.Source.BrowserID = envelope.InstanceID
-	}
+	b.mu.Unlock()
+	defer func() { b.mu.Lock(); b.webActive--; b.mu.Unlock() }()
 	ctx, cancel := context.WithTimeout(request.Context(), 10*time.Minute)
 	defer cancel()
 	writer.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")

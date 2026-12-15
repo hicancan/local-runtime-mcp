@@ -91,6 +91,36 @@ func registryFixture(t *testing.T) (*Registry, *fakeBrowser, *fakeRunner) {
 	return r, b, runner
 }
 
+func TestBoundTargetUsesExactProfileInsideInstall(t *testing.T) {
+	r, b, runner := registryFixture(t)
+	b.tabs[0].BrowserID = ""
+	call := func(profile string) error {
+		_, err := r.CallBound(context.Background(), "example.echo", profile, b.tabs[0].URL, map[string]any{"text": "ok"})
+		return err
+	}
+	if err := call(""); !errors.Is(err, ErrBrowserTabs) || b.tabCalls != 0 {
+		t.Fatalf("missing profile: %v", err)
+	}
+	if err := call("chrome/Default"); err == nil || len(runner.calls) != 0 {
+		t.Fatalf("unknown profile: %v", err)
+	}
+	b.tabs[0].BrowserID = "chrome"
+	b.tabs[0].Profile = "chrome/Default"
+	if err := call("chrome/Work"); err == nil || len(runner.calls) != 0 {
+		t.Fatalf("cross-profile invocation: %v", err)
+	}
+	if err := call("chrome/Default"); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.calls) != 1 || runner.calls[0].BrowserID != "chrome/Default" {
+		t.Fatal("lost exact profile")
+	}
+	b.tabs = append(b.tabs, b.tabs[0])
+	if err := call("chrome/Default"); !errors.Is(err, ErrTargetAmbiguous) || len(runner.calls) != 1 {
+		t.Fatalf("duplicate target: %v", err)
+	}
+}
+
 func TestLoadTreeHasOneIdentityAndDetachedDefinitions(t *testing.T) {
 	root := t.TempDir()
 	writeCapability(t, root, "z/read", definitionJSON, "async (input, {tab}) => ({text:input.text})")
