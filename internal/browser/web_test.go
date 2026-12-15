@@ -78,7 +78,7 @@ func TestWebBridgeBindsLiveBrowserAndExactDocumentOrigin(t *testing.T) {
 	calls := 0
 	b.SetWebHandler(func(ctx context.Context, source WebSource, request WebRequest, emit func(WebEvent) error) (any, error) {
 		calls++
-		if source.BrowserID != "web-profile" || source.Origin != "https://owner.example" || source.TabID != "web-boot.sender" {
+		if source.BrowserID != "" || source.Origin != "https://owner.example" || source.TabID != "web-boot.sender" {
 			t.Errorf("source was not bound to extension identity: %+v", source)
 		}
 		if err := emit(WebEvent{Type: "text_delta", Data: "hello"}); err != nil {
@@ -127,6 +127,43 @@ func TestWebBridgeBindsLiveBrowserAndExactDocumentOrigin(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("handler called %d times", calls)
 	}
+}
+
+func TestWebBridgeUsesOnlyTheRequestingExtensionBoot(t *testing.T) {
+	b, ctx := testBridge(t)
+	register(t, b, peer("web-profile", "web-boot"))
+	profiles := make(chan string, 1)
+	b.SetWebHandler(func(_ context.Context, source WebSource, _ WebRequest, _ func(WebEvent) error) (any, error) {
+		profiles <- source.BrowserID
+		return true, nil
+	})
+	check := func(want string) {
+		t.Helper()
+		resp, err := postBridge(ctx, b, "web", webFixture())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatal(resp.StatusCode)
+		}
+		if got := <-profiles; got != want {
+			t.Fatalf("web profile %q, want %q", got, want)
+		}
+	}
+	b.mu.Lock()
+	b.cdpConns["chrome/Default"] = &cdpEntry{extension: true, route: tabRoute{"another", "another-boot"}}
+	b.cdpConns["edge/Default"] = &cdpEntry{extension: true, route: tabRoute{"web-profile", "stale"}}
+	b.mu.Unlock()
+	check("")
+	b.mu.Lock()
+	b.cdpConns["edge/Work"] = &cdpEntry{extension: true, route: tabRoute{"web-profile", "web-boot"}}
+	b.mu.Unlock()
+	check("edge/Work")
+	b.mu.Lock()
+	b.cdpConns["edge/Duplicate"] = &cdpEntry{extension: true, route: tabRoute{"web-profile", "web-boot"}}
+	b.mu.Unlock()
+	check("")
 }
 
 func TestWebBridgeDefaultDenyAndOwnerRejection(t *testing.T) {

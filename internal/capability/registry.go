@@ -547,6 +547,9 @@ func (r *Registry) Call(ctx context.Context, name, browserID, tabID string, args
 
 // CallBound finds a unique tab at the owner's exact configured URL and invokes a tab-scoped capability.
 func (r *Registry) CallBound(ctx context.Context, name, browserID, targetURL string, args map[string]any) (map[string]any, error) {
+	if browserID == "" {
+		return nil, ErrBrowserTabs
+	}
 	if targetURL == "" {
 		return nil, ErrTargetMissing
 	}
@@ -630,7 +633,8 @@ func (r *Registry) Invoke(ctx context.Context, opts CallOptions) (RunResult, err
 			if found {
 				return RunResult{}, ErrTargetAmbiguous
 			}
-			if tab.BrowserID != "" && tab.BrowserID != opts.BrowserID {
+			// A connection can select the whole install or one exact profile.
+			if tab.BrowserID != opts.BrowserID && tab.Profile != opts.BrowserID {
 				return RunResult{}, errors.New("capability tab belongs to another browser instance")
 			}
 			origin, err := originOf(tab.URL)

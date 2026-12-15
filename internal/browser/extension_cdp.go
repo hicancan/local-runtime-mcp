@@ -102,11 +102,16 @@ func (b *Bridge) serveExtensionCDP(socket *websocket.Conn) {
 	}
 	cl.ext, cl.install = true, install
 	b.mu.Lock()
+	if b.instances[hello.InstanceID] != inst || inst.socket == nil {
+		b.mu.Unlock()
+		cl.Close()
+		return
+	}
 	var replaced *cdpClient
 	if old := b.cdpConns[profile]; old != nil && old.extension {
 		replaced = old.client
 	}
-	entry := &cdpEntry{extension: true, install: install, instanceID: hello.InstanceID, state: "connected", client: cl, lastSeen: time.Now()}
+	entry := &cdpEntry{extension: true, install: install, route: tabRoute{hello.InstanceID, hello.BootID}, state: "connected", client: cl, lastSeen: time.Now()}
 	b.cdpConns[profile] = entry
 	b.mu.Unlock()
 	if replaced != nil {
