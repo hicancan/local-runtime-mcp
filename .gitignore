@@ -24,3 +24,7 @@
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Internal engineering records are not released.
+/docs/evolution-backlog.md
+/docs/concurrency-acceptance.zh-CN.md

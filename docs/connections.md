@@ -65,4 +65,4 @@ OAuth uses Authorization Code with S256 PKCE, exact callback matching, owner con
 
 The caller's policy determines the allowed operations. Workflow-only policies allow the selected workflows. An empty list permits none. Disabling one binding preserves other bindings on the same route. Disabling a caller stops its bindings and preserves their individual settings.
 
-For cross-client acceptance, use the [concurrency exercise](concurrency-acceptance.zh-CN.md). Use distinct hosts and routes when connecting independent machines. Process and browser handles belong to the host that issued them.
+Use distinct hosts and routes when connecting independent machines. Process and browser handles belong to the host that issued them.

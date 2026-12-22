@@ -101,7 +101,10 @@ jobs:
           Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/cloudflare/cloudflared/2026.9.1/LICENSE' -OutFile "dist/$name/cloudflared-LICENSE"
           Copy-Item README.md,README.zh-CN.md,SECURITY.md,PRIVACY.md,config.example.yaml,LICENSE,THIRD_PARTY_NOTICES.md "dist/$name/"
           Copy-Item -LiteralPath licenses -Destination "dist/$name/licenses" -Recurse
-          Copy-Item -LiteralPath docs -Destination "dist/$name/docs" -Recurse
+          # Ship user-facing guides by name; new repository docs never join a release implicitly.
+          $publicDocs = @('docs/connections.md', 'docs/connections.zh-CN.md', 'docs/workflows.md')
+          New-Item -ItemType Directory -Path "dist/$name/docs" -Force | Out-Null
+          Copy-Item -LiteralPath $publicDocs -Destination "dist/$name/docs"
           if ("${{ matrix.goos }}" -eq 'windows') {
             Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip"
           }
