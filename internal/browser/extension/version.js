@@ -1,2 +1,2 @@
 // Generated from package.json; do not edit.
-export const VERSION = "19.3.3";
+export const VERSION = "19.3.4";
