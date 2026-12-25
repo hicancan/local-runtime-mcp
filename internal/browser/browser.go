@@ -555,10 +555,6 @@ func (b *Bridge) resolveClient(ctx context.Context, browserID string, forceRetry
 		b.mu.Unlock()
 		return nil, fmt.Errorf("remote debugging connection to %s was declined; call browser.connect(%q) to retry", entry.discovered.Label, entry.discovered.ID)
 	}
-	if !forceRetry && entry.state == "awaiting_approval" {
-		b.mu.Unlock()
-		return nil, fmt.Errorf("%s is awaiting one-time 'Allow' on its remote debugging prompt (%s); click Allow in the browser then call browser.connect(%q)", entry.discovered.Label, entry.discovered.WSURL, entry.discovered.ID)
-	}
 	if entry.dialing {
 		waitCh := entry.dialDone
 		discLabel := entry.discovered.Label
@@ -584,6 +580,10 @@ func (b *Bridge) resolveClient(ctx context.Context, browserID string, forceRetry
 			return nil, err
 		}
 		return nil, fmt.Errorf("%s remote debugging connection did not complete (%s)", discLabel, discWS)
+	}
+	if !forceRetry && entry.state == "awaiting_approval" {
+		b.mu.Unlock()
+		return nil, fmt.Errorf("%s is awaiting one-time 'Allow' on its remote debugging prompt (%s); click Allow in the browser then call browser.connect(%q)", entry.discovered.Label, entry.discovered.WSURL, entry.discovered.ID)
 	}
 	dialDone := make(chan struct{})
 	entry.state = "awaiting_approval"

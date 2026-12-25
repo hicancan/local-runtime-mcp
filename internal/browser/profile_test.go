@@ -104,6 +104,25 @@ func TestScopedCallersStartInTheSandboxAndSeeOnlyGrants(t *testing.T) {
 	}
 }
 
+func TestResolveClientWaitsForAnInProgressDial(t *testing.T) {
+	bridge := &Bridge{
+		lastDiscover: time.Now().Add(time.Hour),
+		cdpConns: map[string]*cdpEntry{
+			"cdp-1": {
+				discovered: DiscoveredBrowser{ID: "cdp-1", Fingerprint: "test-endpoint"},
+				state:      "awaiting_approval",
+				dialing:    true,
+				dialDone:   make(chan struct{}),
+			},
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := bridge.resolveClient(ctx, "cdp-1", false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiting for the active dial must honor cancellation, got %v", err)
+	}
+}
+
 func TestScopeGuardsTabsAndBrowserRoot(t *testing.T) {
 	srv, wsURL := startMockCDPServer(t)
 	defer srv.Close()
